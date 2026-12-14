@@ -343,7 +343,7 @@ else:
 
     # Korean stock news — multi-source, last 24h
     st.subheader("Korean Stock News (last 24h)")
-    st.caption("Multi-source: Naver News + yfinance + NewsAPI + NewsData.io. Transport & Holdings sectors with extended Korean keywords.")
+    st.caption("Multi-source: Naver News + yfinance + NewsAPI + NewsData.io. Transport, Holdings & Energy sectors with extended Korean keywords.")
 
     all_selected: list[dict] = []
 
@@ -351,6 +351,7 @@ else:
         # Combine: yfinance + NewsAPI + NewsData.io
         transport_articles = fetch_all_sources_for_sector("transport", ticker_names=KR_STOCKS["Transport"])
         holdings_articles = fetch_all_sources_for_sector("holdings", ticker_names=KR_STOCKS["Holdings"])
+        energy_articles = fetch_all_sources_for_sector("energy", ticker_names=KR_STOCKS["Energy"])
 
     with st.expander(f"📂 Transport ({len(transport_articles)} articles)", expanded=True):
         sel = _render_news_selectable(transport_articles, name_map=KR_TICKER_NAME, section_key="kr_transport")
@@ -358,6 +359,10 @@ else:
 
     with st.expander(f"📂 Holdings ({len(holdings_articles)} articles)", expanded=True):
         sel = _render_news_selectable(holdings_articles, name_map=KR_TICKER_NAME, section_key="kr_holdings")
+        all_selected.extend(sel)
+
+    with st.expander(f"📂 Energy ({len(energy_articles)} articles)", expanded=True):
+        sel = _render_news_selectable(energy_articles, name_map=KR_TICKER_NAME, section_key="kr_energy")
         all_selected.extend(sel)
 
     st.session_state["selected_news"] = all_selected

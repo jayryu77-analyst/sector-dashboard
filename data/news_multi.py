@@ -21,8 +21,8 @@ HOLDINGS_KEYWORDS = {
 }
 
 ENERGY_KEYWORDS = {
-    "en": ["energy", "power", "renewable", "electricity", "gas", "utilities"],
-    "ko": ["에너지", "전력", "가스", "재생에너지", "발전"],
+    "en": ["energy", "power", "renewable", "electricity", "gas", "utilities", "refin", "sk innovation", "s-oil", "kepco"],
+    "ko": ["에너지", "전력", "가스", "재생에너지", "발전", "정유", "SK이노베이션", "에쓰오일", "한국전력", "한전", "가스공사"],
 }
 
 ALL_KEYWORDS = {

@@ -39,7 +39,34 @@ KR_STOCKS = {
         "001040.KS": "CJ Corp",
         "006260.KS": "LS Corp",
     },
+    "Energy": {
+        "096770.KS": "SK Innovation",
+        "010950.KS": "S-Oil",
+        "015760.KS": "KEPCO",
+        "036460.KS": "Korea Gas",
+    },
 }
+
+# Korean display names (used in Telegram alerts)
+KR_NAME_KO = {
+    "086280.KS": "현대글로비스",
+    "000120.KS": "CJ대한통운",
+    "003490.KS": "대한항공",
+    "011200.KS": "HMM",
+    "028670.KS": "팬오션",
+    "034730.KS": "SK",
+    "028260.KS": "삼성물산",
+    "003550.KS": "LG",
+    "267250.KS": "HD현대",
+    "000880.KS": "한화",
+    "001040.KS": "CJ",
+    "006260.KS": "LS",
+    "096770.KS": "SK이노베이션",
+    "010950.KS": "S-Oil",
+    "015760.KS": "한국전력",
+    "036460.KS": "한국가스공사",
+}
+KR_SECTOR_KO = {"Transport": "운송", "Holdings": "지주", "Energy": "에너지"}
 
 # Flat maps for quick lookups
 KR_TICKER_NAME = {t: n for sec in KR_STOCKS.values() for t, n in sec.items()}
