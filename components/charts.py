@@ -7,20 +7,32 @@ import plotly.express as px
 _COLOR_SCALE = ["#d73027", "#fee08b", "#1a9850"]
 
 
-def sector_heatmap(df_perf: pd.DataFrame, group_by_sector: bool = False) -> go.Figure:
+def sector_heatmap(
+    df_perf: pd.DataFrame,
+    group_by_sector: bool = False,
+    size_col: str | None = None,
+) -> go.Figure:
     """
     Treemap heatmap of performance.
     If group_by_sector=True, df_perf must have a 'sector' column (Korean mode).
+    If size_col is given (e.g. "market_cap"), box sizes follow that column;
+    if any value is missing or non-positive, all boxes fall back to equal size.
     """
     if group_by_sector and "sector" in df_perf.columns:
         path = ["sector", "name"]
     else:
         path = ["name"]
 
+    values = [1] * len(df_perf)
+    if size_col and size_col in df_perf.columns:
+        sizes = pd.to_numeric(df_perf[size_col], errors="coerce")
+        if sizes.notna().all() and (sizes > 0).all():
+            values = sizes.tolist()
+
     fig = px.treemap(
         df_perf,
         path=path,
-        values=[1] * len(df_perf),
+        values=values,
         color="change_pct",
         color_continuous_scale=_COLOR_SCALE,
         color_continuous_midpoint=0,

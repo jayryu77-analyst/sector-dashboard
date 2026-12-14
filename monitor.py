@@ -39,9 +39,9 @@ if _env_path.exists():
             os.environ.setdefault(k.strip(), v.strip())
 
 from data.fetcher import fetch_sector_performance, fetch_sector_history, SECTORS, PERIOD_OPTIONS
-from data.news import fetch_sector_news, format_news_for_telegram
+from data.news import fetch_sector_news, format_articles_for_telegram
 from components.charts import performance_bar
-from notifier import notify_sector_moves, send_chart, TELEGRAM_AVAILABLE
+from notifier import notify_sector_moves, send_chart, send_text, TELEGRAM_AVAILABLE
 
 ALERT_THRESHOLD = float(os.environ.get("ALERT_THRESHOLD", "2.0"))
 ALERT_PERIOD    = os.environ.get("ALERT_PERIOD", "1d")
@@ -96,12 +96,10 @@ def main() -> None:
     # 3. Send top news (high-impact items, top 4 sectors by move)
     top_tickers = df_perf["ticker"].head(4).tolist()
     articles = fetch_sector_news(top_tickers, max_per_ticker=2)
-    news_msg = format_news_for_telegram(articles, limit=6)
+    news_msg = format_articles_for_telegram(articles[:6], name_map=SECTORS)
     if news_msg:
         try:
-            import asyncio
-            from notifier import _send_text
-            asyncio.run(_send_text(news_msg))
+            send_text(news_msg)
             print("News headlines sent.")
         except Exception as e:
             print(f"News send failed: {e}")
