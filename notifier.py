@@ -52,11 +52,18 @@ def _get_credentials():
 
 async def _async_send_text(token: str, chat_id: str, message: str) -> None:
     async with Bot(token=token) as bot:
-        await bot.send_message(
-            chat_id=chat_id,
-            text=message,
-            parse_mode="Markdown",
-        )
+        try:
+            await bot.send_message(
+                chat_id=chat_id,
+                text=message,
+                parse_mode="Markdown",
+            )
+        except Exception as e:
+            # News titles can contain *, _ or [ which break Telegram Markdown.
+            # Retry once as plain text so the message still goes out.
+            if "parse" not in str(e).lower() and "entit" not in str(e).lower():
+                raise
+            await bot.send_message(chat_id=chat_id, text=message)
 
 
 async def _async_send_photo(token: str, chat_id: str, image_bytes: bytes, caption: str) -> None:
@@ -116,6 +123,53 @@ def notify_sector_moves(
     if not TELEGRAM_AVAILABLE:
         raise RuntimeError("python-telegram-bot not installed.")
     message = _build_alert_message(df_perf, threshold, period_label)
+    if message is None:
+        return False
+    send_text(message)
+    return True
+
+
+# ── Korean market alert ──────────────────────────────────────────────────────
+def _build_kr_alert_message(
+    df_perf: pd.DataFrame,
+    threshold: float,
+    period_label: str,
+    name_ko: dict[str, str] | None = None,
+    sector_ko: dict[str, str] | None = None,
+) -> str | None:
+    """
+    Korean-stock alert grouped by sector.
+    df_perf needs columns: ticker, name, sector, current_price, change_pct.
+    """
+    movers = df_perf[df_perf["change_pct"].abs() >= threshold]
+    if movers.empty:
+        return None
+
+    name_ko = name_ko or {}
+    sector_ko = sector_ko or {}
+    lines = [f"🇰🇷 *한국 종목 알림* — {period_label} (기준 ±{threshold:g}%)"]
+    for sector, grp in movers.groupby("sector", sort=False):
+        grp = grp.sort_values("change_pct", ascending=False)
+        lines.append(f"\n*[{sector_ko.get(sector, sector)}]*")
+        for _, row in grp.iterrows():
+            icon = "🟢" if row["change_pct"] > 0 else "🔴"
+            name = name_ko.get(row["ticker"], row.get("name", row["ticker"]))
+            price = f"{row['current_price']:,.0f}원"
+            lines.append(f"{icon} {name}: *{row['change_pct']:+.2f}%* ({price})")
+    return "\n".join(lines)
+
+
+def notify_kr_moves(
+    df_perf: pd.DataFrame,
+    threshold: float = 2.0,
+    period_label: str = "1 Day",
+    name_ko: dict[str, str] | None = None,
+    sector_ko: dict[str, str] | None = None,
+) -> bool:
+    """Send a Korean-stock alert if any stock crossed the threshold. Returns True if sent."""
+    if not TELEGRAM_AVAILABLE:
+        raise RuntimeError("python-telegram-bot not installed.")
+    message = _build_kr_alert_message(df_perf, threshold, period_label, name_ko, sector_ko)
     if message is None:
         return False
     send_text(message)

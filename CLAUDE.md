@@ -4,7 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-A Streamlit dashboard tracking S&P 500 sector ETFs (SPDR XL* series) with yfinance for live market data, Telegram bot alerts, and a standalone monitoring script.
+A Streamlit dashboard with two markets:
+
+- **Korea (KRX, default view):** Transport, Holdings and Energy stocks (`KR_STOCKS`), price performance, PER/PBR valuation (pykrx → yfinance fallback), and multi-source Korean news.
+- **US:** the 11 S&P 500 SPDR sector ETFs (`SECTORS`).
+
+Market data comes from yfinance. Telegram is used for alerts, both from the dashboard sidebar and from the standalone `monitor.py` script (which covers both markets).
 
 ## Commands
 
@@ -15,52 +20,78 @@ pip install -r requirements.txt
 # Run the dashboard
 streamlit run app.py
 
-# Run standalone monitor (sends Telegram alert + chart + news)
+# Run standalone monitor (Telegram alert + chart + news), both markets
 python monitor.py
+
+# Only one market
+MONITOR_MARKETS=kr python monitor.py
+MONITOR_MARKETS=us python monitor.py
 ```
 
 ## Architecture
 
 ```
-app.py              # Streamlit UI — all page layout lives here
+app.py              # Streamlit UI — all page layout lives here (US view + Korea view)
 data/
-  fetcher.py        # yfinance calls + @st.cache_data wrappers; defines SECTORS dict and PERIOD_OPTIONS
-  news.py           # yfinance .news fetch + keyword-based high-impact filtering
+  fetcher.py        # yfinance/pykrx calls + @st.cache_data wrappers
+                    #   US: SECTORS, fetch_sector_history/performance
+                    #   KR: KR_STOCKS, KR_NAME_KO, KR_SECTOR_KO, fetch_kr_history/performance, fetch_kr_valuation
+  news.py           # yfinance .news fetch, HIGH_IMPACT_KEYWORDS, format_articles_for_telegram()
+  news_multi.py     # Korean sector news: Naver + NewsAPI + NewsData.io + yfinance, last 24h, keyword-ranked
 components/
   charts.py         # Pure Plotly figure builders — no Streamlit calls, no side effects
-notifier.py         # Telegram send helpers (text alerts + photo); reads TELEGRAM_TOKEN / TELEGRAM_CHAT_ID env vars
-monitor.py          # Standalone script: fetch → alert → send chart image → send news
+notifier.py         # Telegram helpers: send_text, send_chart, notify_sector_moves (US), notify_kr_moves (KR)
+monitor.py          # Standalone script: per market → fetch → alert → chart image → news
+.env.example        # Template for .env (copy to .env, never commit real keys)
 requirements.txt
 ```
 
 **Data flow:**
-- `app.py` calls `fetch_sector_performance()` / `fetch_sector_history()` → passes results to chart builders → renders with `st.plotly_chart()`
+- `app.py` calls `fetch_kr_performance()` / `fetch_sector_performance()` (and `*_history`) → chart builders → `st.plotly_chart()`
 - `monitor.py` calls the same fetch functions, then `notifier.py` helpers to push to Telegram
-- Both paths are independent; `monitor.py` is meant to be scheduled (cron / Task Scheduler)
+  - `kr`: alert grouped by sector with Korean names (`KR_NAME_KO`), bar chart of all KR stocks, news from `news_multi.fetch_all_sources_for_sector()` for sectors that moved
+  - `us`: ETF alert, bar chart, yfinance news for the top 4 sectors
+- Both paths are independent; `monitor.py` is meant to be scheduled (cron / Windows Task Scheduler). See the docstring at the top of `monitor.py` for KST schedule examples.
 
-**Caching:** `@st.cache_data(ttl=300)` on all fetch functions (5-min TTL). Force-cleared by the sidebar "🔄 Force Refresh" button in `app.py`, or naturally bypassed when called from `monitor.py` (no Streamlit session).
+**Caching:** `@st.cache_data` on fetch functions (prices 5 min, valuation 1 h, market caps 6 h). Force-cleared by the sidebar "🔄 Force Refresh" button. When called from `monitor.py` (no Streamlit session) the cache falls back to in-memory for that run only.
 
 ## Environment Variables
+
+Credentials are read **only** from `.env.local` / `.env` (or `st.secrets` on Streamlit Cloud), never typed into the UI. Both `app.py` and `monitor.py` read `.env.local` first, then `.env` (UTF-8, CP949 fallback).
 
 | Variable | Required | Description |
 |---|---|---|
 | `TELEGRAM_TOKEN` | For alerts | Bot token from @BotFather |
 | `TELEGRAM_CHAT_ID` | For alerts | Channel/group/user ID (e.g. `@mychannel` or numeric) |
-| `ALERT_THRESHOLD` | Optional | % move to trigger alert, default `2.0` |
+| `MONITOR_MARKETS` | Optional | Markets for `monitor.py`: `kr`, `us` or `kr,us` (default `kr,us`) |
+| `ALERT_THRESHOLD` | Optional | % move to trigger a US alert, default `2.0` |
+| `KR_ALERT_THRESHOLD` | Optional | % move to trigger a Korean alert, default = `ALERT_THRESHOLD` |
 | `ALERT_PERIOD` | Optional | yfinance period string, default `1d` |
 | `SEND_ALWAYS` | Optional | Set `1` to send even when no threshold crossed |
+| `NAVER_CLIENT_ID` / `NAVER_CLIENT_SECRET` | Optional | Naver News Search API (Korean news) |
+| `NEWSAPI_KEY` | Optional | newsapi.org key |
+| `NEWSDATA_KEY` | Optional | newsdata.io key |
 
-The dashboard also lets users enter Token/Chat ID in the sidebar (stored only in session state, not persisted).
+Missing news keys are fine: that source is simply skipped.
 
 ## Key Constants
 
-- `SECTORS` in [data/fetcher.py](data/fetcher.py) — maps ticker → full sector name (11 SPDR ETFs)
-- `PERIOD_OPTIONS` in [data/fetcher.py](data/fetcher.py) — maps UI labels to yfinance period strings
-- `HIGH_IMPACT_KEYWORDS` in [data/news.py](data/news.py) — keywords that flag news as high-impact
+- `SECTORS` in [data/fetcher.py](data/fetcher.py) — US ticker → sector name (11 SPDR ETFs)
+- `KR_STOCKS` in [data/fetcher.py](data/fetcher.py) — `{sector: {ticker: English name}}` for Transport / Holdings / Energy (`.KS` tickers)
+- `KR_NAME_KO`, `KR_SECTOR_KO` in [data/fetcher.py](data/fetcher.py) — Korean display names used in Telegram alerts
+- `PERIOD_OPTIONS` in [data/fetcher.py](data/fetcher.py) — UI labels → yfinance period strings
+- `HIGH_IMPACT_KEYWORDS` in [data/news.py](data/news.py) — flags news as high-impact (🔔)
+- `TRANSPORT_KEYWORDS`, `HOLDINGS_KEYWORDS`, `ENERGY_KEYWORDS` in [data/news_multi.py](data/news_multi.py) — sector relevance ranking for Korean news
 
 ## Extending the Dashboard
 
+- **Add a Korean stock:** add it to `KR_STOCKS` and `KR_NAME_KO` in `data/fetcher.py`. The dashboard and `monitor.py` pick it up automatically.
+- **Add a Korean sector:** add a new key to `KR_STOCKS` and `KR_SECTOR_KO`, add a matching `<SECTOR>_KEYWORDS` entry to `ALL_KEYWORDS` in `data/news_multi.py` (key = sector name lowercased), and add a news expander in the Korea news section of `app.py`.
 - **New chart:** add a builder function in `components/charts.py` (returns `go.Figure`), call it in `app.py`
 - **New data source:** add a `@st.cache_data`-decorated function in `data/fetcher.py`
 - **Multi-page app:** create a `pages/` directory; each `pages/N_Name.py` becomes a nav item automatically
 - **Chart to image (for Telegram):** use `fig.to_image(format="png")` — requires `kaleido` package
+
+## Notes
+
+- Telegram messages use Markdown; `notifier` retries as plain text if a news title breaks Markdown parsing.
