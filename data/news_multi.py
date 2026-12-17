@@ -21,8 +21,8 @@ HOLDINGS_KEYWORDS = {
 }
 
 ENERGY_KEYWORDS = {
-    "en": ["energy", "power", "renewable", "electricity", "gas", "utilities"],
-    "ko": ["에너지", "전력", "가스", "재생에너지", "발전"],
+    "en": ["energy", "power", "renewable", "electricity", "gas", "utilities", "refinery", "oil", "lng", "kepco", "kogas", "s-oil", "sk innovation"],
+    "ko": ["에너지", "전력", "가스", "재생에너지", "발전", "정유", "유가", "정제마진", "LNG", "SK이노베이션", "에쓰오일", "S-Oil", "한국전력", "한전", "가스공사", "전기요금", "GS칼텍스"],
 }
 
 ALL_KEYWORDS = {
@@ -38,7 +38,7 @@ def _is_sector_relevant(title: str, sector: str = "transport") -> bool:
     keywords = ALL_KEYWORDS.get(sector, {})
     en_kw = keywords.get("en", [])
     ko_kw = keywords.get("ko", [])
-    return any(kw in title_lower for kw in en_kw) or any(kw in title_lower for kw in ko_kw)
+    return any(kw.lower() in title_lower for kw in en_kw + ko_kw)
 
 
 @st.cache_data(ttl=300)
@@ -256,7 +256,7 @@ def fetch_all_sources_for_sector(
         title = a.get("title", "").lower()
         keywords = ALL_KEYWORDS.get(sector, {})
         all_kw = keywords.get("en", []) + keywords.get("ko", [])
-        match_count = sum(1 for kw in all_kw if kw in title)
+        match_count = sum(1 for kw in all_kw if kw.lower() in title)
         pub = a.get("published") or datetime.min
         return (match_count, pub)
 

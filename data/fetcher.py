@@ -39,6 +39,14 @@ KR_STOCKS = {
         "001040.KS": "CJ Corp",
         "006260.KS": "LS Corp",
     },
+    # 에너지(정유·전력·가스). 티커는 KRX 종목코드 기준 — 사용자 확인 필요
+    "Energy": {
+        "096770.KS": "SK Innovation",   # SK이노베이션
+        "010950.KS": "S-Oil",           # S-Oil
+        "015760.KS": "KEPCO",           # 한국전력
+        "036460.KS": "KOGAS",           # 한국가스공사
+        "078930.KS": "GS",              # GS (정유·발전 지주)
+    },
 }
 
 # Flat maps for quick lookups

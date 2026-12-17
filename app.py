@@ -244,20 +244,24 @@ if not is_korea:
 else:
     transport = df_perf[df_perf["sector"] == "Transport"]
     holdings  = df_perf[df_perf["sector"] == "Holdings"]
+    energy    = df_perf[df_perf["sector"] == "Energy"]
 
     # Summary metrics
     best_t  = transport.iloc[0] if not transport.empty else None
     best_h  = holdings.iloc[0]  if not holdings.empty  else None
+    best_e  = energy.iloc[0]    if not energy.empty    else None
     gainers = (df_perf["change_pct"] > 0).sum()
     losers  = (df_perf["change_pct"] < 0).sum()
 
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3, c4, c5 = st.columns(5)
     if best_t is not None:
         c1.metric("Best Transport", best_t["name"], f"{best_t['change_pct']:+.2f}%")
     if best_h is not None:
         c2.metric("Best Holdings", best_h["name"], f"{best_h['change_pct']:+.2f}%")
-    c3.metric("Gainers", gainers)
-    c4.metric("Losers",  losers)
+    if best_e is not None:
+        c3.metric("Best Energy", best_e["name"], f"{best_e['change_pct']:+.2f}%")
+    c4.metric("Gainers", gainers)
+    c5.metric("Losers",  losers)
     st.divider()
 
     # Heatmap / Bar (grouped by sector)
@@ -288,7 +292,7 @@ else:
     kr_selected = st.multiselect(
         "Compare stocks",
         options=all_kr_tickers,
-        default=["003490.KS", "011200.KS", "034730.KS"],
+        default=["003490.KS", "011200.KS", "034730.KS", "015760.KS"],
         format_func=lambda t: f"{KR_TICKER_NAME[t]} ({t})",
     )
     if kr_selected:
@@ -343,7 +347,7 @@ else:
 
     # Korean stock news — multi-source, last 24h
     st.subheader("Korean Stock News (last 24h)")
-    st.caption("Multi-source: Naver News + yfinance + NewsAPI + NewsData.io. Transport & Holdings sectors with extended Korean keywords.")
+    st.caption("Multi-source: Naver News + yfinance + NewsAPI + NewsData.io. Transport, Holdings & Energy sectors with extended Korean keywords.")
 
     all_selected: list[dict] = []
 
@@ -351,6 +355,7 @@ else:
         # Combine: yfinance + NewsAPI + NewsData.io
         transport_articles = fetch_all_sources_for_sector("transport", ticker_names=KR_STOCKS["Transport"])
         holdings_articles = fetch_all_sources_for_sector("holdings", ticker_names=KR_STOCKS["Holdings"])
+        energy_articles = fetch_all_sources_for_sector("energy", ticker_names=KR_STOCKS["Energy"])
 
     with st.expander(f"📂 Transport ({len(transport_articles)} articles)", expanded=True):
         sel = _render_news_selectable(transport_articles, name_map=KR_TICKER_NAME, section_key="kr_transport")
@@ -358,6 +363,10 @@ else:
 
     with st.expander(f"📂 Holdings ({len(holdings_articles)} articles)", expanded=True):
         sel = _render_news_selectable(holdings_articles, name_map=KR_TICKER_NAME, section_key="kr_holdings")
+        all_selected.extend(sel)
+
+    with st.expander(f"📂 Energy ({len(energy_articles)} articles)", expanded=True):
+        sel = _render_news_selectable(energy_articles, name_map=KR_TICKER_NAME, section_key="kr_energy")
         all_selected.extend(sel)
 
     st.session_state["selected_news"] = all_selected
