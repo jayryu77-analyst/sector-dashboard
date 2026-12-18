@@ -4,9 +4,10 @@ Standalone market monitoring script (US sector ETFs + Korean stocks).
 Runs once (or on a schedule via cron/Task Scheduler) and, for each market
 listed in MONITOR_MARKETS:
   1. Checks if any ticker moved beyond the alert threshold (%)
-  2. Sends a Telegram text alert with movers
-  3. Sends the performance bar chart as a PNG image
-  4. Sends recent news headlines (high-impact / keyword-matched first)
+  2. Sends ONE chart image (Korean names, up = red / down = blue) whose caption
+     is the summary of every ticker (movers in bold with ⚡), times in KST
+  3. Sends ONE news message (relevant to the stocks, duplicates removed)
+  So each market = 2 Telegram messages.
 
 Markets:
   kr — Korean Transport / Holdings / Energy stocks (KR_STOCKS in data/fetcher.py)
@@ -38,7 +39,7 @@ Usage:
 
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Auto-load .env.local, then .env (same order as app.py).
@@ -59,12 +60,14 @@ for _name in (".env.local", ".env"):
 
 from data.fetcher import (
     fetch_sector_performance, fetch_kr_performance,
-    PERIOD_OPTIONS, KR_STOCKS, KR_TICKER_NAME, KR_NAME_KO, KR_SECTOR_KO,
+    KR_STOCKS, KR_NAME_KO, KR_SECTOR_KO, US_SECTOR_KO,
 )
-from data.news import fetch_sector_news, format_articles_for_telegram
+from data.news import fetch_sector_news, format_articles_for_telegram, dedupe_articles
 from data.news_multi import fetch_all_sources_for_sector
 from components.charts import performance_bar
-from notifier import notify_sector_moves, notify_kr_moves, send_chart, send_text, TELEGRAM_AVAILABLE
+from notifier import (
+    build_kr_summary, build_us_summary, send_chart, send_text, TELEGRAM_AVAILABLE,
+)
 
 ALERT_THRESHOLD    = float(os.environ.get("ALERT_THRESHOLD", "2.0"))
 KR_ALERT_THRESHOLD = float(os.environ.get("KR_ALERT_THRESHOLD", str(ALERT_THRESHOLD)))
@@ -74,20 +77,28 @@ MONITOR_MARKETS    = [
     m.strip().lower() for m in os.environ.get("MONITOR_MARKETS", "kr,us").split(",") if m.strip()
 ]
 
-_PERIOD_LABEL = {v: k for k, v in PERIOD_OPTIONS.items()}
+_PERIOD_LABEL_KO = {
+    "1d": "1일", "5d": "1주", "1mo": "1개월", "3mo": "3개월",
+    "6mo": "6개월", "ytd": "연초 이후", "1y": "1년",
+}
+KST = timezone(timedelta(hours=9))
 
 # Korean news: articles per sector, and total in the Telegram digest
 KR_NEWS_PER_SECTOR = 3
 
 
-def _send_chart_safe(df_perf, label_col: str, caption: str) -> None:
+def _send_chart_with_summary(df_chart, label_col: str, title: str, summary: str) -> None:
+    """One message: chart image with the summary as caption. Falls back to text only."""
     try:
-        fig = performance_bar(df_perf, label_col=label_col)
-        img_bytes = fig.to_image(format="png", width=900, height=max(500, len(df_perf) * 35))
-        send_chart(img_bytes, caption=caption)
-        print("  Chart image sent.")
+        fig = performance_bar(df_chart, label_col=label_col, title=title)
+        height = max(500, len(df_chart) * 38 + 80)
+        img_bytes = fig.to_image(format="png", width=900, height=height, scale=2)
+        send_chart(img_bytes, caption=summary, parse_mode="Markdown")
+        print("  Chart + summary sent.")
+        return
     except Exception as e:
-        print(f"  Chart send failed: {e}")
+        print(f"  Chart send failed ({e}); sending summary as text.")
+    _send_text_safe(summary, "Summary")
 
 
 def _send_text_safe(message: str, what: str) -> None:
@@ -113,25 +124,22 @@ def run_us(period_label: str, ts: str) -> None:
     if not (SEND_ALWAYS or not movers.empty):
         print(f"[US] No sectors crossed ±{ALERT_THRESHOLD}%. Nothing sent.")
         return
+    print(f"[US] Threshold ±{ALERT_THRESHOLD}% — {len(movers)} mover(s).")
 
-    print(f"[US] Threshold ±{ALERT_THRESHOLD}% — {len(movers)} mover(s):")
-    for _, row in movers.iterrows():
-        print(f"  {row['ticker']:5s} {row['change_pct']:+.2f}%  {row['name']}")
+    # 1. Chart + summary (one message)
+    df_chart = df_perf.sort_values("change_pct", ascending=False).copy()
+    df_chart["label"] = df_chart["ticker"].map(lambda t: f"{US_SECTOR_KO.get(t, t)} ({t})")
+    summary = build_us_summary(df_perf, ALERT_THRESHOLD, period_label, ts, name_ko=US_SECTOR_KO)
+    _send_chart_with_summary(df_chart, "label", f"미국 섹터 ETF 등락률 · {period_label}", summary)
 
-    # 1. Text alert
-    try:
-        if notify_sector_moves(df_perf, threshold=ALERT_THRESHOLD, period_label=period_label):
-            print("  Text alert sent.")
-    except Exception as e:
-        print(f"  Text alert failed: {e}")
-
-    # 2. Chart
-    _send_chart_safe(df_perf, "name", f"US Sector Performance — {period_label} ({ts})")
-
-    # 3. News (top 4 sectors by move)
-    top_tickers = df_perf["ticker"].head(4).tolist()
-    articles = fetch_sector_news(top_tickers, max_per_ticker=2)[:6]
-    _send_text_safe(format_articles_for_telegram(articles), "US news")
+    # 2. News (one message): biggest movers first, duplicates removed
+    order = df_perf.reindex(df_perf["change_pct"].abs().sort_values(ascending=False).index)
+    top_tickers = order["ticker"].head(4).tolist()
+    articles = dedupe_articles(fetch_sector_news(top_tickers, max_per_ticker=3))[:6]
+    _send_text_safe(
+        format_articles_for_telegram(articles, name_map=US_SECTOR_KO, header="📰 *미국 섹터 뉴스*"),
+        "US news",
+    )
 
 
 # ── Korean market ────────────────────────────────────────────────────────────
@@ -146,39 +154,39 @@ def run_kr(period_label: str, ts: str) -> None:
     if not (SEND_ALWAYS or not movers.empty):
         print(f"[KR] No stocks crossed ±{KR_ALERT_THRESHOLD}%. Nothing sent.")
         return
+    print(f"[KR] Threshold ±{KR_ALERT_THRESHOLD}% — {len(movers)} mover(s).")
 
-    print(f"[KR] Threshold ±{KR_ALERT_THRESHOLD}% — {len(movers)} mover(s):")
-    for _, row in movers.iterrows():
-        print(f"  {row['ticker']:10s} {row['change_pct']:+.2f}%  {row['name']} ({row['sector']})")
-
-    # 1. Text alert (grouped by sector, Korean names)
-    try:
-        sent = notify_kr_moves(
-            df_perf, threshold=KR_ALERT_THRESHOLD, period_label=period_label,
-            name_ko=KR_NAME_KO, sector_ko=KR_SECTOR_KO,
-        )
-        if sent:
-            print("  Text alert sent.")
-    except Exception as e:
-        print(f"  Text alert failed: {e}")
-
-    # 2. Chart (all Korean stocks, best → worst)
+    # 1. Chart + summary (one message), Korean names, best → worst
     df_chart = df_perf.sort_values("change_pct", ascending=False).copy()
-    df_chart["label"] = df_chart["ticker"].map(lambda t: KR_TICKER_NAME.get(t, t))
-    _send_chart_safe(df_chart, "label", f"Korea Stocks — {period_label} ({ts})")
+    df_chart["label"] = df_chart["ticker"].map(lambda t: KR_NAME_KO.get(t, t))
+    summary = build_kr_summary(
+        df_perf, KR_ALERT_THRESHOLD, period_label, ts, name_ko=KR_NAME_KO, sector_ko=KR_SECTOR_KO,
+    )
+    _send_chart_with_summary(df_chart, "label", f"한국 종목 등락률 · {period_label}", summary)
 
-    # 3. News: only sectors that have movers (all sectors if SEND_ALWAYS)
-    sectors = movers["sector"].unique().tolist() if not movers.empty else list(KR_STOCKS.keys())
+    # 2. News (one message): sectors with movers first, no story twice
+    sectors = list(KR_STOCKS.keys())
+    mover_sectors = movers["sector"].unique().tolist() if not movers.empty else []
+    if mover_sectors and not SEND_ALWAYS:
+        sectors = mover_sectors
+    else:
+        sectors = mover_sectors + [s for s in sectors if s not in mover_sectors]
+
+    seen: list[str] = []
     articles: list[dict] = []
     for sector in sectors:
-        found = fetch_all_sources_for_sector(sector.lower(), ticker_names=KR_STOCKS.get(sector))
-        for a in found[:KR_NEWS_PER_SECTOR]:
+        stocks = KR_STOCKS.get(sector, {})
+        found = fetch_all_sources_for_sector(
+            sector.lower(), ticker_names=stocks, ko_names={t: KR_NAME_KO[t] for t in stocks if t in KR_NAME_KO},
+        )
+        for a in dedupe_articles(found, seen)[:KR_NEWS_PER_SECTOR]:
             a = dict(a)
-            a.setdefault("high_impact", False)
-            # Articles from Naver/NewsAPI have no ticker → label them with the sector
-            a["ticker"] = a.get("ticker") or KR_SECTOR_KO.get(sector, sector)
+            a["ticker"] = KR_SECTOR_KO.get(sector, sector)
             articles.append(a)
-    _send_text_safe(format_articles_for_telegram(articles, name_map=KR_NAME_KO), "Korean news")
+    _send_text_safe(
+        format_articles_for_telegram(articles, header="📰 *한국 섹터 뉴스* (최근 24시간)"),
+        "Korean news",
+    )
 
 
 def main() -> None:
@@ -186,9 +194,9 @@ def main() -> None:
         print("ERROR: python-telegram-bot not installed. Run: pip install python-telegram-bot")
         sys.exit(1)
 
-    period_label = _PERIOD_LABEL.get(ALERT_PERIOD, ALERT_PERIOD)
-    ts = datetime.now().strftime("%Y-%m-%d %H:%M")
-    print(f"[{ts}] Markets: {', '.join(MONITOR_MARKETS)}")
+    period_label = _PERIOD_LABEL_KO.get(ALERT_PERIOD, ALERT_PERIOD)
+    ts = datetime.now(KST).strftime("%Y-%m-%d %H:%M")
+    print(f"[{ts} KST] Markets: {', '.join(MONITOR_MARKETS)}")
 
     runners = {"kr": run_kr, "us": run_us}
     unknown = [m for m in MONITOR_MARKETS if m not in runners]

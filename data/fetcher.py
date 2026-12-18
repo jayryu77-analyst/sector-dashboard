@@ -21,6 +21,21 @@ SECTORS = {
     "XLU": "Utilities",
 }
 
+# Korean display names for the US sector ETFs (Telegram alerts)
+US_SECTOR_KO = {
+    "XLC": "커뮤니케이션",
+    "XLY": "경기소비재",
+    "XLP": "필수소비재",
+    "XLE": "에너지",
+    "XLF": "금융",
+    "XLV": "헬스케어",
+    "XLI": "산업재",
+    "XLB": "소재",
+    "XLRE": "부동산",
+    "XLK": "기술",
+    "XLU": "유틸리티",
+}
+
 # ── Korean Market ─────────────────────────────────────────────────────────────
 KR_STOCKS = {
     "Transport": {
