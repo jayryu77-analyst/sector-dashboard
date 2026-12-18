@@ -1,0 +1,51 @@
+# 텔레그램 알림을 "한 번만" 수동으로 실행하는 워크플로
+# - 자동 예약(schedule) 없음: Actions 탭에서 "Run workflow" 버튼을 눌러야만 실행됩니다.
+# - 비밀값은 GitHub 저장소 Settings > Secrets and variables > Actions 에 등록합니다.
+#   필수: TELEGRAM_TOKEN, TELEGRAM_CHAT_ID
+#   선택: NAVER_CLIENT_ID, NAVER_CLIENT_SECRET, NEWSAPI_KEY, NEWSDATA_KEY (없으면 해당 뉴스만 건너뜀)
+name: Run monitor once (Telegram test)
+
+on:
+  workflow_dispatch:
+    inputs:
+      markets:
+        description: "시장 선택 (kr, us, kr,us)"
+        required: true
+        default: "kr,us"
+        type: choice
+        options:
+          - "kr,us"
+          - "kr"
+          - "us"
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run monitor.py
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}
+          NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
+          NEWSAPI_KEY: ${{ secrets.NEWSAPI_KEY }}
+          NEWSDATA_KEY: ${{ secrets.NEWSDATA_KEY }}
+          MONITOR_MARKETS: ${{ inputs.markets }}
+          SEND_ALWAYS: "1"
+        run: |
+          if [ -z "$TELEGRAM_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "::error::TELEGRAM_TOKEN / TELEGRAM_CHAT_ID 시크릿이 등록되지 않았습니다."
+            exit 1
+          fi
+          python monitor.py
