@@ -6,24 +6,80 @@ All public functions return only articles published within the last 24 hours.
 
 import yfinance as yf
 import streamlit as st
-from datetime import datetime, timedelta
+import re
+from datetime import datetime, timedelta, timezone
 
+KST = timezone(timedelta(hours=9))
+
+
+def utc_now() -> datetime:
+    """Current time as naive UTC. All `published` values are naive UTC."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def to_kst(dt: datetime | None) -> datetime | None:
+    """Naive-UTC datetime → naive KST datetime (for display)."""
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc).astimezone(KST).replace(tzinfo=None)
+
+
+def _norm_title(title: str) -> str:
+    """Lower-case title without brackets/punctuation/spaces, for duplicate checks."""
+    t = re.sub(r"\[[^\]]*\]|\([^)]*\)|<[^>]*>", " ", title or "")
+    return re.sub(r"[\W_]+", "", t.lower())
+
+
+def _bigrams(s: str) -> set[str]:
+    return {s[i:i + 2] for i in range(len(s) - 1)} or {s}
+
+
+def is_duplicate_title(title: str, seen: list[str], threshold: float = 0.6) -> bool:
+    """True if `title` is (nearly) the same headline as one already in `seen` (normalized titles)."""
+    norm = _norm_title(title)
+    if not norm:
+        return True
+    grams = _bigrams(norm)
+    for other in seen:
+        if norm == other or (len(norm) > 12 and (norm in other or other in norm)):
+            return True
+        og = _bigrams(other)
+        if len(grams & og) / len(grams | og) >= threshold:
+            return True
+    return False
+
+
+def dedupe_articles(articles: list[dict], seen: list[str] | None = None) -> list[dict]:
+    """
+    Drop repeated stories (same URL or near-identical headline), keeping order.
+    Pass the same `seen` list across calls to dedupe across sectors.
+    """
+    seen = seen if seen is not None else []
+    seen_urls: set[str] = set()
+    out = []
+    for a in articles:
+        url = (a.get("url") or "").split("?")[0].rstrip("/")
+        if url and url in seen_urls:
+            continue
+        if is_duplicate_title(a.get("title", ""), seen):
+            continue
+        if url:
+            seen_urls.add(url)
+        seen.append(_norm_title(a.get("title", "")))
+        out.append(a)
+    return out
+
+# Event words only: sector words (운송, 에너지 …) are used for relevance in
+# news_multi.py, not here, otherwise almost every headline gets a 🔔.
 HIGH_IMPACT_KEYWORDS = [
     # English
     "earnings", "dividend", "buyback", "merger", "acquisition",
-    "fed", "rate", "inflation", "recession", "tariff",
-    "guidance", "downgrade", "upgrade", "outlook",
-    "contract", "deal", "agreement", "joint venture",
-    # Korean — Transport/Logistics
-    "운송", "항공", "해운", "물류", "글로비스", "대한항공", "대한통운", "택배",
-    "HMM", "팬오션", "한진", "현대글로비스",
-    # Korean — Holdings/Conglomerate
-    "지주회사", "지배구조", "밸류업", "복합기업", "홀딩스",
-    "삼성물산", "한화", "포스코인터내셔널", "LX인터내셔널", "상사",
-    # Korean — Energy/Utilities
-    "에너지", "전력", "가스", "재생에너지", "발전", "전망",
-    # Common Korean
-    "실적", "배당", "합병", "인수", "금리", "수주", "공시", "계약",
+    "rate hike", "rate cut", "recession", "tariff",
+    "guidance", "downgrade", "upgrade",
+    "contract", "joint venture",
+    # Korean
+    "실적", "어닝", "배당", "자사주", "합병", "인수", "매각", "분할",
+    "수주", "공시", "계약", "유상증자", "상장", "목표가", "밸류업",
 ]
 
 
@@ -52,7 +108,7 @@ def _parse_item(item: dict, ticker: str) -> dict | None:
         pub_ts = item.get("providerPublishTime", 0)
         if pub_ts:
             try:
-                published = datetime.fromtimestamp(int(pub_ts))
+                published = datetime.fromtimestamp(int(pub_ts), timezone.utc).replace(tzinfo=None)
             except Exception:
                 pass
 
@@ -74,7 +130,7 @@ def _is_recent(article: dict, hours: int = 24) -> bool:
     pub = article.get("published")
     if not pub:
         return False
-    return pub >= datetime.now() - timedelta(hours=hours)
+    return pub >= utc_now() - timedelta(hours=hours)
 
 
 @st.cache_data(ttl=600)
@@ -84,7 +140,7 @@ def fetch_sector_news(tickers: list[str], max_per_ticker: int = 5) -> list[dict]
     Returns list of article dicts sorted by (high_impact desc, publish time desc).
     """
     articles = []
-    cutoff = datetime.now() - timedelta(hours=24)
+    cutoff = utc_now() - timedelta(hours=24)
 
     for ticker in tickers:
         try:
@@ -101,7 +157,7 @@ def fetch_sector_news(tickers: list[str], max_per_ticker: int = 5) -> list[dict]
             pass
 
     articles.sort(key=lambda x: (x["high_impact"], x["published"] or datetime.min), reverse=True)
-    return articles
+    return dedupe_articles(articles)
 
 
 def fetch_all_sector_news(kr_stocks: dict[str, dict[str, str]], max_per_ticker: int = 3) -> dict[str, list[dict]]:
@@ -117,19 +173,32 @@ def fetch_all_sector_news(kr_stocks: dict[str, dict[str, str]], max_per_ticker: 
     return result
 
 
-def format_articles_for_telegram(articles: list[dict], name_map: dict | None = None) -> str:
-    """Format selected articles as a Telegram Markdown message."""
+def _md_safe(text: str) -> str:
+    """Remove characters that break Telegram (legacy) Markdown."""
+    return re.sub(r"[*_`\[\]]", "", text or "").strip()
+
+
+def format_articles_for_telegram(
+    articles: list[dict],
+    name_map: dict | None = None,
+    header: str = "📰 *주요 뉴스*",
+) -> str:
+    """
+    Format articles as one compact Telegram Markdown message.
+    Each article: label + linked headline, then source · time (KST).
+    """
     if not articles:
         return ""
-    lines = ["📰 *News Digest*\n"]
+    lines = [header, ""]
     for a in articles:
-        flag = "🔔 " if a["high_impact"] else ""
-        ts = a["published"].strftime("%m/%d %H:%M") if a["published"] else ""
-        label = (name_map or {}).get(a["ticker"], a["ticker"])
-        lines.append(f"{flag}*[{label}]* {a['title']}")
-        if ts or a.get("source"):
-            lines.append(f"  _{a.get('source', '')} · {ts}_")
-        if a.get("url"):
-            lines.append(f"  {a['url']}")
-        lines.append("")
+        flag = "🔔 " if a.get("high_impact") else ""
+        pub = to_kst(a.get("published"))
+        ts = pub.strftime("%m/%d %H:%M") if pub else ""
+        label = _md_safe((name_map or {}).get(a.get("ticker"), a.get("ticker") or ""))
+        title = _md_safe(a.get("title", ""))
+        head = f"[{title}]({a['url']})" if a.get("url") else title
+        lines.append(f"{flag}*{label}* | {head}" if label else f"{flag}{head}")
+        meta = " · ".join(x for x in (_md_safe(a.get("source", "")), ts) if x)
+        if meta:
+            lines.append(f"   _{meta}_")
     return "\n".join(lines)

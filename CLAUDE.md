@@ -49,8 +49,9 @@ requirements.txt
 **Data flow:**
 - `app.py` calls `fetch_kr_performance()` / `fetch_sector_performance()` (and `*_history`) → chart builders → `st.plotly_chart()`
 - `monitor.py` calls the same fetch functions, then `notifier.py` helpers to push to Telegram
-  - `kr`: alert grouped by sector with Korean names (`KR_NAME_KO`), bar chart of all KR stocks, news from `news_multi.fetch_all_sources_for_sector()` for sectors that moved
-  - `us`: ETF alert, bar chart, yfinance news for the top 4 sectors
+  - Each market sends 2 Telegram messages: (1) bar chart (Korean names, up = red / down = blue) with the summary of every ticker as caption (movers ≥ threshold bold + ⚡, time in KST), (2) one news message
+  - `kr`: news from `news_multi.fetch_all_sources_for_sector()` (Naver searched per Korean company name, unrelated headlines dropped by `_relevance`, repeats removed with `news.dedupe_articles` across sectors)
+  - `us`: Korean sector names (`US_SECTOR_KO`), yfinance news for the 4 biggest movers
 - Both paths are independent; `monitor.py` is meant to be scheduled (cron / Windows Task Scheduler). See the docstring at the top of `monitor.py` for KST schedule examples.
 
 **Caching:** `@st.cache_data` on fetch functions (prices 5 min, valuation 1 h, market caps 6 h). Force-cleared by the sidebar "🔄 Force Refresh" button. When called from `monitor.py` (no Streamlit session) the cache falls back to in-memory for that run only.
@@ -78,7 +79,9 @@ Missing news keys are fine: that source is simply skipped.
 
 - `SECTORS` in [data/fetcher.py](data/fetcher.py) — US ticker → sector name (11 SPDR ETFs)
 - `KR_STOCKS` in [data/fetcher.py](data/fetcher.py) — `{sector: {ticker: English name}}` for Transport / Holdings / Energy (`.KS` tickers)
-- `KR_NAME_KO`, `KR_SECTOR_KO` in [data/fetcher.py](data/fetcher.py) — Korean display names used in Telegram alerts
+- `KR_NAME_KO`, `KR_SECTOR_KO`, `US_SECTOR_KO` in [data/fetcher.py](data/fetcher.py) — Korean display names used in Telegram alerts
+- `UP_COLOR`, `DOWN_COLOR`, `KO_FONT` in [components/charts.py](components/charts.py) — Korean colour convention and fonts with Korean glyphs
+- News `published` times are naive UTC everywhere; convert with `data.news.to_kst()` for display
 - `PERIOD_OPTIONS` in [data/fetcher.py](data/fetcher.py) — UI labels → yfinance period strings
 - `HIGH_IMPACT_KEYWORDS` in [data/news.py](data/news.py) — flags news as high-impact (🔔)
 - `TRANSPORT_KEYWORDS`, `HOLDINGS_KEYWORDS`, `ENERGY_KEYWORDS` in [data/news_multi.py](data/news_multi.py) — sector relevance ranking for Korean news
@@ -94,4 +97,5 @@ Missing news keys are fine: that source is simply skipped.
 
 ## Notes
 
+- `.github/workflows/run-monitor.yml` runs `monitor.py` once on GitHub (manual "Run workflow" button only, `SEND_ALWAYS=1`); secrets `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID` (+ optional news keys). It installs `fonts-nanum` so Korean chart labels render.
 - Telegram messages use Markdown; `notifier` retries as plain text if a news title breaks Markdown parsing.

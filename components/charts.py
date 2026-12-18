@@ -4,7 +4,15 @@ import pandas as pd
 import plotly.graph_objects as go
 import plotly.express as px
 
-_COLOR_SCALE = ["#d73027", "#fee08b", "#1a9850"]
+# Korean market convention: up = red, down = blue.
+UP_COLOR = "#e03131"
+DOWN_COLOR = "#1c7ed6"
+FLAT_COLOR = "#adb5bd"
+_COLOR_SCALE = [DOWN_COLOR, "#f1f3f5", UP_COLOR]
+
+# Fonts with Korean glyphs: NanumGothic (Linux / GitHub Actions),
+# Malgun Gothic (Windows), Apple SD Gothic Neo (Mac).
+KO_FONT = "NanumGothic, Malgun Gothic, Apple SD Gothic Neo, Noto Sans CJK KR, sans-serif"
 
 
 def sector_heatmap(
@@ -51,23 +59,43 @@ def sector_heatmap(
     return fig
 
 
-def performance_bar(df_perf: pd.DataFrame, label_col: str = "name") -> go.Figure:
-    """Horizontal bar chart of % change, colored by direction."""
-    colors = ["#1a9850" if v >= 0 else "#d73027" for v in df_perf["change_pct"]]
+def performance_bar(
+    df_perf: pd.DataFrame,
+    label_col: str = "name",
+    title: str | None = None,
+) -> go.Figure:
+    """
+    Horizontal bar chart of % change (up = red, down = blue).
+    Long labels are kept whole: the y-axis grows to fit them, and the x range
+    is padded so the "+1.23%" text outside each bar is never cut off.
+    """
+    vals = df_perf["change_pct"].astype(float)
+    colors = [UP_COLOR if v > 0 else DOWN_COLOR if v < 0 else FLAT_COLOR for v in vals]
+    lo, hi = min(vals.min(), 0.0), max(vals.max(), 0.0)
+    pad = max(hi - lo, 1.0) * 0.25
     fig = go.Figure(go.Bar(
-        x=df_perf["change_pct"],
+        x=vals,
         y=df_perf[label_col],
         orientation="h",
         marker_color=colors,
-        text=[f"{v:+.2f}%" for v in df_perf["change_pct"]],
+        text=[f"{v:+.2f}%" for v in vals],
         textposition="outside",
+        cliponaxis=False,
         hovertemplate="<b>%{y}</b><br>Change: %{x:+.2f}%<extra></extra>",
     ))
     fig.update_layout(
-        xaxis_title="% Change",
-        yaxis=dict(autorange="reversed"),
-        margin=dict(l=10, r=60, t=10, b=40),
-        height=max(300, len(df_perf) * 35),
+        title=dict(text=title, x=0.01, font=dict(size=18)) if title else None,
+        font=dict(family=KO_FONT, size=14),
+        xaxis=dict(
+            title="등락률 (%)",
+            range=[lo - (pad if lo < 0 else 0.3), hi + (pad if hi > 0 else 0.3)],
+            zeroline=True, zerolinecolor="#495057", gridcolor="#e9ecef",
+        ),
+        yaxis=dict(autorange="reversed", automargin=True),
+        plot_bgcolor="white",
+        paper_bgcolor="white",
+        margin=dict(l=10, r=30, t=60 if title else 10, b=40),
+        height=max(300, len(df_perf) * 35 + (60 if title else 0)),
     )
     return fig
 
