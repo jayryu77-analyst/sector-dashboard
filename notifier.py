@@ -66,14 +66,22 @@ async def _async_send_text(token: str, chat_id: str, message: str) -> None:
             await bot.send_message(chat_id=chat_id, text=message)
 
 
-async def _async_send_photo(token: str, chat_id: str, image_bytes: bytes, caption: str) -> None:
+async def _async_send_photo(
+    token: str, chat_id: str, image_bytes: bytes, caption: str, parse_mode: str | None = None,
+) -> None:
     import io
     async with Bot(token=token) as bot:
-        await bot.send_photo(
-            chat_id=chat_id,
-            photo=io.BytesIO(image_bytes),
-            caption=caption,
-        )
+        try:
+            await bot.send_photo(
+                chat_id=chat_id,
+                photo=io.BytesIO(image_bytes),
+                caption=caption,
+                parse_mode=parse_mode,
+            )
+        except Exception as e:
+            if not parse_mode or ("parse" not in str(e).lower() and "entit" not in str(e).lower()):
+                raise
+            await bot.send_photo(chat_id=chat_id, photo=io.BytesIO(image_bytes), caption=caption)
 
 
 def send_text(message: str) -> None:
@@ -84,12 +92,74 @@ def send_text(message: str) -> None:
     _run_coroutine(_async_send_text(token, chat_id, message))
 
 
-def send_chart(image_bytes: bytes, caption: str = "Sector Dashboard Chart") -> None:
-    """Send a PNG image to Telegram."""
+# Telegram limit for photo captions
+CAPTION_LIMIT = 1024
+
+
+def send_chart(
+    image_bytes: bytes, caption: str = "Sector Dashboard Chart", parse_mode: str | None = None,
+) -> None:
+    """Send a PNG image to Telegram. Pass parse_mode="Markdown" for a formatted caption."""
     if not TELEGRAM_AVAILABLE:
         raise RuntimeError("python-telegram-bot not installed.")
     token, chat_id = _get_credentials()
-    _run_coroutine(_async_send_photo(token, chat_id, image_bytes, caption))
+    _run_coroutine(_async_send_photo(token, chat_id, image_bytes, caption, parse_mode))
+
+
+# ── Daily summaries (monitor.py): always sent, Korean, one line per stock ───
+def _arrow(v: float) -> str:
+    # Korean convention: red = up, blue = down
+    return "🔴" if v > 0 else "🔵" if v < 0 else "⚪"
+
+
+def build_kr_summary(
+    df_perf: pd.DataFrame,
+    threshold: float,
+    period_label: str,
+    ts: str,
+    name_ko: dict[str, str] | None = None,
+    sector_ko: dict[str, str] | None = None,
+) -> str:
+    """
+    Korean-stock summary for a chart caption: every stock, grouped by sector,
+    best first. Stocks at or beyond ±threshold are bold with a ⚡.
+    """
+    name_ko = name_ko or {}
+    sector_ko = sector_ko or {}
+    n_movers = int((df_perf["change_pct"].abs() >= threshold).sum())
+    status = f"⚡ ±{threshold:g}% 이상 {n_movers}종목" if n_movers else f"±{threshold:g}% 이상 움직인 종목 없음"
+    lines = [f"🇰🇷 *한국 종목* | {period_label} | {ts} KST", status]
+    for sector, grp in df_perf.groupby("sector", sort=False):
+        lines.append(f"\n*[{sector_ko.get(sector, sector)}]*")
+        for _, row in grp.sort_values("change_pct", ascending=False).iterrows():
+            v = row["change_pct"]
+            name = name_ko.get(row["ticker"], row.get("name", row["ticker"]))
+            pct = f"{v:+.2f}%"
+            if abs(v) >= threshold:
+                lines.append(f"{_arrow(v)} *{name} {pct}* ⚡")
+            else:
+                lines.append(f"{_arrow(v)} {name} {pct}")
+    return "\n".join(lines)[:CAPTION_LIMIT]
+
+
+def build_us_summary(
+    df_perf: pd.DataFrame,
+    threshold: float,
+    period_label: str,
+    ts: str,
+    name_ko: dict[str, str] | None = None,
+) -> str:
+    """US sector-ETF summary for a chart caption (Korean sector names)."""
+    name_ko = name_ko or {}
+    n_movers = int((df_perf["change_pct"].abs() >= threshold).sum())
+    status = f"⚡ ±{threshold:g}% 이상 {n_movers}섹터" if n_movers else f"±{threshold:g}% 이상 움직인 섹터 없음"
+    lines = [f"🇺🇸 *미국 섹터 ETF* | {period_label} | {ts} KST", status, ""]
+    for _, row in df_perf.sort_values("change_pct", ascending=False).iterrows():
+        v = row["change_pct"]
+        name = name_ko.get(row["ticker"], row.get("name", row["ticker"]))
+        text = f"{name}({row['ticker']}) {v:+.2f}%"
+        lines.append(f"{_arrow(v)} *{text}* ⚡" if abs(v) >= threshold else f"{_arrow(v)} {text}")
+    return "\n".join(lines)[:CAPTION_LIMIT]
 
 
 def _build_alert_message(df_perf: pd.DataFrame, threshold: float, period_label: str) -> str | None:

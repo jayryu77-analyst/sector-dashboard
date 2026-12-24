@@ -32,12 +32,12 @@ _load_env()
 
 from data.fetcher import (
     SECTORS, PERIOD_OPTIONS,
-    KR_STOCKS, KR_TICKER_NAME, KR_TICKER_SECTOR,
+    KR_STOCKS, KR_TICKER_NAME, KR_TICKER_SECTOR, KR_NAME_KO,
     fetch_sector_history, fetch_sector_performance,
     fetch_kr_history, fetch_kr_performance, fetch_kr_valuation,
     fetch_market_caps,
 )
-from data.news import fetch_sector_news, fetch_all_sector_news, format_articles_for_telegram
+from data.news import fetch_sector_news, fetch_all_sector_news, format_articles_for_telegram, to_kst
 from data.news_multi import fetch_all_sources_for_sector
 from components.charts import sector_heatmap, performance_bar, price_history, candlestick
 
@@ -61,7 +61,7 @@ def _render_news_selectable(
     selected = []
     for i, a in enumerate(articles):
         icon = "🔔" if a["high_impact"] else "📰"
-        ts    = a["published"].strftime("%b %d %H:%M") if a["published"] else ""
+        ts    = to_kst(a["published"]).strftime("%m/%d %H:%M") if a["published"] else ""
         label = (name_map or {}).get(a["ticker"], a["ticker"])
         text  = (
             f"{icon} **[{label}]** [{a['title']}]({a['url']})  \n"
@@ -353,9 +353,9 @@ else:
 
     with st.spinner("Fetching news from multiple sources…"):
         # Combine: yfinance + NewsAPI + NewsData.io
-        transport_articles = fetch_all_sources_for_sector("transport", ticker_names=KR_STOCKS["Transport"])
-        holdings_articles = fetch_all_sources_for_sector("holdings", ticker_names=KR_STOCKS["Holdings"])
-        energy_articles = fetch_all_sources_for_sector("energy", ticker_names=KR_STOCKS["Energy"])
+        transport_articles = fetch_all_sources_for_sector("transport", ticker_names=KR_STOCKS["Transport"], ko_names=KR_NAME_KO)
+        holdings_articles = fetch_all_sources_for_sector("holdings", ticker_names=KR_STOCKS["Holdings"], ko_names=KR_NAME_KO)
+        energy_articles = fetch_all_sources_for_sector("energy", ticker_names=KR_STOCKS["Energy"], ko_names=KR_NAME_KO)
 
     with st.expander(f"📂 Transport ({len(transport_articles)} articles)", expanded=True):
         sel = _render_news_selectable(transport_articles, name_map=KR_TICKER_NAME, section_key="kr_transport")

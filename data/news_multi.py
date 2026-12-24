@@ -3,11 +3,14 @@ Multi-source news fetcher: yfinance + Naver + NewsAPI + NewsData.io.
 All articles filtered to last 24 hours and sector-relevant keywords.
 """
 
+import html
 import os
+import re
 import requests
 import streamlit as st
-from datetime import datetime, timedelta
-import json
+from datetime import datetime, timedelta, timezone
+
+from data.news import utc_now, dedupe_articles, HIGH_IMPACT_KEYWORDS
 
 # ── Keywords ────────────────────────────────────────────────────────────────
 TRANSPORT_KEYWORDS = {
@@ -32,13 +35,46 @@ ALL_KEYWORDS = {
 }
 
 
-def _is_sector_relevant(title: str, sector: str = "transport") -> bool:
-    """Check if article title matches sector keywords."""
-    title_lower = title.lower()
-    keywords = ALL_KEYWORDS.get(sector, {})
-    en_kw = keywords.get("en", [])
-    ko_kw = keywords.get("ko", [])
-    return any(kw.lower() in title_lower for kw in en_kw + ko_kw)
+# Short tokens like "SK", "LG", "HD" appear in many unrelated headlines,
+# so they never count as a match on their own.
+_AMBIGUOUS = {"sk", "lg", "ls", "cj", "hd", "gs", "gas", "oil", "power", "energy", "발전", "가스", "전망", "상사"}
+
+
+# After a 2-letter group name: optional particle/"그룹", then no more letters.
+_SHORT_NAME_TAIL = r"(?![a-z])(?:그룹|㈜|은|는|이|가|의|와|과|도|를|을|에)?(?![a-z가-힣])"
+
+
+def _relevance(title: str, sector: str, company_names: list[str]) -> int:
+    """
+    Relevance score of a headline for a sector.
+      +3 per company name found (e.g. "현대글로비스", "Korean Air")
+      +1 per specific sector keyword (ambiguous short words ignored)
+    """
+    t = (title or "").lower()
+    score = 0
+    for name in company_names:
+        n = name.lower()
+        if len(n) <= 2:
+            # 2-letter group names (SK, LG, LS, CJ, GS): need a word boundary
+            # "SK는", "SK그룹" count; "SK이노베이션", "LG전자", "SKT" don't.
+            if re.search(rf"(?<![a-z가-힣]){re.escape(n)}{_SHORT_NAME_TAIL}", t):
+                score += 3
+        elif n in t:
+            score += 3
+    kws = ALL_KEYWORDS.get(sector, {})
+    for kw in kws.get("en", []) + kws.get("ko", []):
+        k = kw.lower()
+        if k in _AMBIGUOUS or k in (c.lower() for c in company_names):
+            continue
+        if k in t:
+            score += 1
+    return score
+
+
+def _naver_source(url: str) -> str:
+    """Short source label from an article URL (Naver gives no publisher name)."""
+    m = re.match(r"https?://(?:www\.|m\.|news\.)?([^/]+)", url or "")
+    return m.group(1) if m else "Naver"
 
 
 @st.cache_data(ttl=300)
@@ -70,16 +106,17 @@ def fetch_naver_news(query: str, max_results: int = 10) -> list[dict]:
             data = resp.json()
             for item in data.get("items", []):
                 # Naver returns HTML-encoded title and description
-                title = item.get("title", "").replace("<b>", "").replace("</b>", "")
-                url_item = item.get("originalLink", "")
-                source = item.get("source", "Naver News")
+                title = html.unescape(re.sub(r"<[^>]+>", "", item.get("title", "")))
+                url_item = item.get("originallink") or item.get("link", "")
+                source = _naver_source(url_item)
                 pub_str = item.get("pubDate", "")
                 published = None
                 if pub_str:
                     try:
                         # Naver format: "Mon, 07 Apr 2026 10:30:00 +0900"
                         from email.utils import parsedate_to_datetime
-                        published = parsedate_to_datetime(pub_str).replace(tzinfo=None)
+                        published = (parsedate_to_datetime(pub_str)
+                                     .astimezone(timezone.utc).replace(tzinfo=None))
                     except Exception:
                         pass
                 articles.append({
@@ -205,60 +242,59 @@ def fetch_all_sources_for_sector(
     sector: str,
     ticker_names: dict[str, str] | None = None,
     max_per_source: int = 5,
+    ko_names: dict[str, str] | None = None,
+    min_score: int = 2,
 ) -> list[dict]:
     """
-    Fetch news for a sector from all available sources.
-    sector: "transport", "holdings", or "energy"
-    ticker_names: {ticker: "company name"} for yfinance lookups
-    Returns articles published in last 24h.
+    Fetch news for a sector from all available sources (last 24h).
+    sector:       "transport", "holdings", or "energy"
+    ticker_names: {ticker: English name} for the sector's stocks
+    ko_names:     {ticker: Korean name}; used for Naver searches and matching
+    min_score:    minimum relevance (a company name = 3, a keyword = 1);
+                  headlines below it are dropped as unrelated.
+    Returns up to 15 articles, most relevant first, duplicates removed.
     """
-    cutoff = datetime.now() - timedelta(hours=24)
-    all_articles = []
+    cutoff = utc_now() - timedelta(hours=24)
+    ticker_names = ticker_names or {}
+    ko_names = ko_names or {}
+    tickers = list(ticker_names.keys())
+    company_ko = [ko_names[t] for t in tickers if t in ko_names]
+    company_en = [ticker_names[t] for t in tickers]
+    company_names = company_ko + company_en
 
-    # Build query: sector name + all keywords
-    keywords = ALL_KEYWORDS.get(sector, {})
-    query_terms = (keywords.get("en", []) + keywords.get("ko", []))[:5]  # Top 5 keywords
-    query = " OR ".join(query_terms[:3])  # Use first 3 for API query
+    all_articles: list[dict] = []
 
-    # ── Naver News ─────────────────────────────────────────────────────
-    articles = fetch_naver_news(query, max_per_source)
-    all_articles.extend(articles)
+    # ── Naver: one search per Korean company name (Naver has no OR search) ──
+    for name in company_ko:
+        all_articles.extend(fetch_naver_news(name, max_per_source))
+    if not company_ko:
+        for kw in ALL_KEYWORDS.get(sector, {}).get("ko", [])[:3]:
+            all_articles.extend(fetch_naver_news(kw, max_per_source))
 
-    # ── NewsAPI ─────────────────────────────────────────────────────────
-    articles = fetch_newsapi_news(query, max_per_source)
-    all_articles.extend(articles)
-
-    # ── NewsData.io ─────────────────────────────────────────────────────
-    articles = fetch_newsdata_news(query, max_per_source)
-    all_articles.extend(articles)
+    # ── NewsAPI / NewsData.io: English company names, OR query ─────────────
+    if company_en:
+        query = " OR ".join(f'"{n}"' for n in company_en[:6])
+        all_articles.extend(fetch_newsapi_news(query, max_per_source))
+        all_articles.extend(fetch_newsdata_news(query, max_per_source))
 
     # ── yfinance (ticker-specific) ───────────────────────────────────────
-    if ticker_names:
-        for ticker in list(ticker_names.keys())[:5]:  # Limit to 5 tickers
-            articles = fetch_yfinance_news(ticker, max_per_source)
-            all_articles.extend(articles)
+    for ticker in tickers:
+        all_articles.extend(fetch_yfinance_news(ticker, max_per_source))
 
-    # ── Filter to last 24h + deduplicate ─────────────────────────────────
-    filtered = []
-    seen_urls = set()
+    # ── Keep last 24h + relevant only ───────────────────────────────────
+    scored = []
     for a in all_articles:
         pub = a.get("published")
-        if not pub or pub < cutoff:
+        if not pub or pub < cutoff or not a.get("title"):
             continue
-        url = a.get("url", "")
-        if url in seen_urls:
+        score = _relevance(a["title"], sector, company_names)
+        if score < min_score:
             continue
-        seen_urls.add(url)
-        filtered.append(a)
+        a = dict(a)
+        a["score"] = score
+        a.setdefault("high_impact", any(kw in a["title"].lower() for kw in HIGH_IMPACT_KEYWORDS))
+        scored.append(a)
 
-    # ── Sort by relevance (keyword match) then publish time ──────────────
-    def _relevance_score(a: dict) -> tuple:
-        title = a.get("title", "").lower()
-        keywords = ALL_KEYWORDS.get(sector, {})
-        all_kw = keywords.get("en", []) + keywords.get("ko", [])
-        match_count = sum(1 for kw in all_kw if kw.lower() in title)
-        pub = a.get("published") or datetime.min
-        return (match_count, pub)
-
-    filtered.sort(key=_relevance_score, reverse=True)
-    return filtered[:15]  # Return top 15
+    # Most relevant first, then newest; then drop repeated stories
+    scored.sort(key=lambda a: (a["score"], a["published"]), reverse=True)
+    return dedupe_articles(scored)[:15]
