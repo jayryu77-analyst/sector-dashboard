@@ -13,6 +13,13 @@ import requests
 KST = timezone(timedelta(hours=9))
 _LIST_URL = "https://opendart.fss.or.kr/api/list.json"
 
+# Filings an analyst reads first: earnings, periodic reports, shareholder returns.
+# They get important=True (🔔) and are listed first.
+IMPORTANT_FILING_KEYWORDS = [
+    "실적", "손익구조", "분기보고서", "반기보고서", "사업보고서",
+    "배당", "자기주식", "합병", "분할", "유상증자", "단일판매", "공급계약",
+]
+
 
 def fetch_recent_disclosures(
     stock_codes: dict[str, str],
@@ -22,7 +29,7 @@ def fetch_recent_disclosures(
     """
     Filings of the given companies over the last `days` days (KST, today included).
     stock_codes: {6-digit code: display name}, e.g. {"003490": "대한항공"}
-    Returns [{code, name, title, filer, date, url}] newest first.
+    Returns [{important, code, name, title, filer, date, url}], important first, then newest.
     """
     api_key = os.environ.get("DART_API_KEY", "").strip()
     if not api_key or not stock_codes:
@@ -55,14 +62,17 @@ def fetch_recent_disclosures(
         for row in data.get("list", []):
             code = (row.get("stock_code") or "").strip()
             if code in stock_codes:
+                title = " ".join((row.get("report_nm") or "").split())
                 found.append({
+                    "important": any(k in title for k in IMPORTANT_FILING_KEYWORDS),
                     "code": code,
                     "name": stock_codes[code],
-                    "title": " ".join((row.get("report_nm") or "").split()),
+                    "title": title,
                     "filer": row.get("flr_nm", ""),
                     "date": row.get("rcept_dt", ""),
                     "url": f"https://dart.fss.or.kr/dsaf001/main.do?rcpNo={row.get('rcept_no', '')}",
                 })
         page += 1
-    found.sort(key=lambda r: (r["date"], r["url"]), reverse=True)
+    # Important filings first, then newest
+    found.sort(key=lambda r: (r["important"], r["date"], r["url"]), reverse=True)
     return found
