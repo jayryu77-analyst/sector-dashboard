@@ -341,3 +341,72 @@ def fetch_market_caps(tickers: list[str]) -> dict[str, float]:
         except Exception:
             pass
     return caps
+
+
+# ── Market indicators & stock signals (Telegram briefing) ────────────────────
+# Indicators an analyst covering transport / energy / holding cos checks daily.
+MACRO_TICKERS = {
+    "^KS11": "코스피",
+    "KRW=X": "원/달러",
+    "CL=F":  "WTI",
+    "BZ=F":  "브렌트",
+    "NG=F":  "천연가스(HH)",
+    "^TNX":  "미 10년물(%)",
+    "BDRY":  "건화물 운임 ETF",
+}
+
+
+@st.cache_data(ttl=300)
+def fetch_macro_snapshot() -> pd.DataFrame:
+    """
+    Latest close and 1-day change of MACRO_TICKERS.
+    Returns DataFrame: ticker, name, last, change_pct (rows with no data are skipped).
+    """
+    rows = []
+    for ticker, name in MACRO_TICKERS.items():
+        try:
+            df = yf.download(ticker, period="10d", interval="1d", auto_adjust=True, progress=False)
+            if isinstance(df.columns, pd.MultiIndex):
+                df = df.xs(ticker, axis=1, level=1) if ticker in df.columns.get_level_values(1) else df.droplevel(1, axis=1)
+            close = df["Close"].dropna()
+            if len(close) < 2:
+                continue
+            last, prev = float(close.iloc[-1]), float(close.iloc[-2])
+            rows.append({
+                "ticker": ticker, "name": name, "last": last,
+                "change_pct": (last - prev) / prev * 100 if prev else 0.0,
+            })
+        except Exception:
+            continue
+    return pd.DataFrame(rows)
+
+
+def compute_kr_signals(
+    history: dict[str, pd.DataFrame],
+    volume_ratio: float = 2.0,
+    near_pct: float = 2.0,
+) -> list[dict]:
+    """
+    Unusual-activity signals from ~1 year of daily OHLCV per ticker:
+      - volume today ≥ volume_ratio × 20-day average  → "거래량 급증"
+      - close within near_pct % of the 52-week high/low → "52주 신고가/신저가 근접"
+    Returns [{ticker, kind, text}] (Korean text, no stock name).
+    """
+    signals = []
+    for ticker, df in history.items():
+        if df is None or len(df) < 21:
+            continue
+        close, vol = df["Close"].astype(float), df["Volume"].astype(float)
+        last = close.iloc[-1]
+        avg20 = vol.iloc[-21:-1].mean()
+        if avg20 > 0 and vol.iloc[-1] >= volume_ratio * avg20:
+            signals.append({"ticker": ticker, "kind": "volume",
+                            "text": f"거래량 급증 (20일 평균의 {vol.iloc[-1] / avg20:.1f}배)"})
+        hi, lo = close.max(), close.min()
+        if hi > 0 and last >= hi * (1 - near_pct / 100):
+            tag = "52주 신고가" if last >= hi else "52주 신고가 근접"
+            signals.append({"ticker": ticker, "kind": "high", "text": f"{tag} ({hi:,.0f}원)"})
+        elif lo > 0 and last <= lo * (1 + near_pct / 100):
+            tag = "52주 신저가" if last <= lo else "52주 신저가 근접"
+            signals.append({"ticker": ticker, "kind": "low", "text": f"{tag} ({lo:,.0f}원)"})
+    return signals
