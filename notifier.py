@@ -265,9 +265,13 @@ def build_kr_briefing(
     news_text: str = "",
     name_ko: dict[str, str] | None = None,
     dart_enabled: bool = False,
+    valuation: list[tuple] | None = None,
+    earnings_text: str = "",
 ) -> str:
     """
-    One Markdown message: market indicators, unusual stock activity, 공시, news.
+    One Markdown message: market indicators, unusual stock activity, 공시,
+    earnings/valuation news, valuation table, other news.
+    valuation: [(sector label, stock name, per, pbr), ...] in display order.
     Every section is always shown, with a short note when it has nothing,
     so an empty section is never mistaken for a failed run.
     """
@@ -297,11 +301,32 @@ def build_kr_briefing(
     elif disclosures:
         for d in disclosures[:10]:
             date = f"{d['date'][4:6]}/{d['date'][6:]}" if len(d.get("date", "")) == 8 else ""
-            lines.append(f"• *{_md_safe(d['name'])}* [{_md_safe(d['title'].replace('[', '(').replace(']', ')'))}]({d['url']}) _{date}_")
+            flag = "🔔" if d.get("important") else "•"
+            lines.append(f"{flag} *{_md_safe(d['name'])}* [{_md_safe(d['title'].replace('[', '(').replace(']', ')'))}]({d['url']}) _{date}_")
         if len(disclosures) > 10:
             lines.append(f"  … 외 {len(disclosures) - 10}건")
     else:
         lines.append("새 공시 없음")
 
-    lines += ["", news_text or "*📰 뉴스*\n최근 24시간 관련 뉴스 없음"]
+    lines += ["", earnings_text or "*📊 실적·밸류에이션 뉴스*\n최근 24시간 없음"]
+
+    lines += ["", "*💰 밸류에이션* (PER / PBR, 배)"]
+    if valuation:
+        current = None
+        row_items: list[str] = []
+        for sector, name, per, pbr in valuation:
+            if sector != current:
+                if row_items:
+                    lines.append(" · ".join(row_items))
+                lines.append(f"_{sector}_")
+                current, row_items = sector, []
+            per_s = f"{per:.1f}" if per else "-"
+            pbr_s = f"{pbr:.2f}" if pbr else "-"
+            row_items.append(f"{name} {per_s}/{pbr_s}")
+        if row_items:
+            lines.append(" · ".join(row_items))
+    else:
+        lines.append("데이터를 받지 못했어요")
+
+    lines += ["", news_text or "*📰 기타 뉴스*\n최근 24시간 관련 뉴스 없음"]
     return "\n".join(lines)[:TEXT_LIMIT]

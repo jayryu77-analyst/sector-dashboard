@@ -351,3 +351,57 @@ def fetch_all_sources_for_sector(
     # Most relevant first, then newest; then drop repeated stories
     scored.sort(key=lambda a: (a["score"], a["published"]), reverse=True)
     return dedupe_articles(scored)[:15]
+
+
+# ── Earnings / valuation news (Telegram briefing) ────────────────────────────
+EARNINGS_VALUATION_KEYWORDS = [
+    "실적", "영업이익", "매출", "순이익", "어닝", "컨센서스", "잠정",
+    "목표주가", "목표가", "투자의견", "밸류에이션", "per", "pbr", "저평가",
+    "배당", "주주환원", "밸류업", "자사주",
+]
+
+
+def _matched_company(title: str, ko_names: dict[str, str]) -> str | None:
+    """Korean name of the first company in ko_names that the headline names."""
+    t = (title or "").lower()
+    # Longest names first, so "SK이노베이션" wins over "SK"
+    for name in sorted(ko_names.values(), key=len, reverse=True):
+        n = name.lower()
+        if len(n) <= 2:
+            if re.search(rf"(?<![a-z가-힣]){re.escape(n)}{_SHORT_NAME_TAIL}", t):
+                return name
+        elif n in t:
+            return name
+    return None
+
+
+def fetch_earnings_valuation_news(ko_names: dict[str, str], max_per_query: int = 15) -> list[dict]:
+    """
+    Last-24h headlines about earnings, target prices, valuation or shareholder
+    returns of the given companies ({ticker: Korean name}).
+    Each article gets "company" = the Korean name it mentions.
+    Uses Google News (no key) and Naver (if keys set). Newest first, deduped.
+    """
+    cutoff = utc_now() - timedelta(hours=24)
+    names = list(dict.fromkeys(ko_names.values()))
+    topic = "(실적 OR 영업이익 OR 목표주가 OR 투자의견 OR 밸류에이션 OR 배당)"
+    raw: list[dict] = []
+    # Google News OR query, ~6 companies per request
+    for i in range(0, len(names), 6):
+        group = " OR ".join(f'"{n}"' for n in names[i:i + 6])
+        raw.extend(fetch_google_news(f"({group}) {topic}", max_per_query))
+    for n in names:
+        raw.extend(fetch_naver_news(f"{n} 실적", 5))
+
+    out = []
+    for a in raw:
+        pub = a.get("published")
+        title = a.get("title", "")
+        if not pub or pub < cutoff:
+            continue
+        company = _matched_company(title, ko_names)
+        if not company or not any(k in title.lower() for k in EARNINGS_VALUATION_KEYWORDS):
+            continue
+        out.append({**a, "company": company, "ticker": company, "high_impact": False})
+    out.sort(key=lambda a: a["published"], reverse=True)
+    return dedupe_articles(out)

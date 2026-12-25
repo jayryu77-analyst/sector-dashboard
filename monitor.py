@@ -8,7 +8,8 @@ listed in MONITOR_MARKETS:
      is the summary of every ticker (movers in bold with ⚡), times in KST
   3. Sends ONE more message:
        kr — briefing: market indicators (코스피, 원/달러, 유가, 가스, 금리, 운임),
-            stock signals (거래량 급증, 52주 신고/신저가), 공시 (DART_API_KEY), news
+            stock signals (거래량 급증, 52주 신고/신저가), 공시 (DART_API_KEY, 실적 공시 🔔),
+            실적·목표주가 news, PER/PBR table, other news
        us — sector news (yfinance + Google News)
   So each market = 2 Telegram messages.
 
@@ -64,12 +65,12 @@ for _name in (".env.local", ".env"):
 
 from data.fetcher import (
     fetch_sector_performance, fetch_kr_performance, fetch_kr_history,
-    fetch_macro_snapshot, compute_kr_signals,
+    fetch_macro_snapshot, compute_kr_signals, fetch_kr_valuation,
     SECTORS, KR_STOCKS, KR_NAME_KO, KR_SECTOR_KO, US_SECTOR_KO,
 )
 from data.disclosures import fetch_recent_disclosures
 from data.news import fetch_sector_news, format_articles_for_telegram, dedupe_articles
-from data.news_multi import fetch_all_sources_for_sector, fetch_google_news
+from data.news_multi import fetch_all_sources_for_sector, fetch_google_news, fetch_earnings_valuation_news
 from components.charts import performance_bar
 from notifier import (
     build_kr_summary, build_us_summary, build_kr_briefing, send_chart, send_text, TELEGRAM_AVAILABLE,
@@ -90,7 +91,8 @@ _PERIOD_LABEL_KO = {
 KST = timezone(timedelta(hours=9))
 
 # Korean news: articles per sector, and total in the Telegram digest
-KR_NEWS_PER_SECTOR = 3
+KR_NEWS_PER_SECTOR = 2      # other news per sector
+KR_EARNINGS_NEWS_MAX = 6    # earnings / valuation headlines
 
 
 def _send_chart_with_summary(df_chart, label_col: str, title: str, summary: str) -> None:
@@ -187,7 +189,26 @@ def run_kr(period_label: str, ts: str) -> None:
     codes = {t.split(".")[0]: KR_NAME_KO.get(t, t) for sec in KR_STOCKS.values() for t in sec}
     disclosures = fetch_recent_disclosures(codes) if dart_enabled else []
 
-    # News: sectors with movers first, no story twice
+    # Valuation table (PER / PBR), sector order of KR_STOCKS
+    valuation: list[tuple] = []
+    try:
+        df_val = fetch_kr_valuation().set_index("ticker")
+        for sec, stocks in KR_STOCKS.items():
+            for t in stocks:
+                if t in df_val.index:
+                    r = df_val.loc[t]
+                    per = r["per"] if r["per"] == r["per"] else None   # NaN → None
+                    pbr = r["pbr"] if r["pbr"] == r["pbr"] else None
+                    valuation.append((KR_SECTOR_KO.get(sec, sec), KR_NAME_KO.get(t, t), per, pbr))
+    except Exception as e:
+        print(f"  Valuation fetch failed: {e}")
+
+    # Earnings / valuation news first; the same story is not repeated below
+    seen: list[str] = []
+    earnings = dedupe_articles(fetch_earnings_valuation_news(KR_NAME_KO), seen)[:KR_EARNINGS_NEWS_MAX]
+    earnings_text = format_articles_for_telegram(earnings, header="*📊 실적·밸류에이션 뉴스*")
+
+    # Other news: sectors with movers first, no story twice
     sectors = list(KR_STOCKS.keys())
     mover_sectors = movers["sector"].unique().tolist() if not movers.empty else []
     if mover_sectors and not SEND_ALWAYS:
@@ -195,7 +216,6 @@ def run_kr(period_label: str, ts: str) -> None:
     else:
         sectors = mover_sectors + [s for s in sectors if s not in mover_sectors]
 
-    seen: list[str] = []
     articles: list[dict] = []
     for sector in sectors:
         stocks = KR_STOCKS.get(sector, {})
@@ -207,10 +227,14 @@ def run_kr(period_label: str, ts: str) -> None:
             a["ticker"] = KR_SECTOR_KO.get(sector, sector)
             articles.append(a)
     print(f"  Briefing: {0 if macro is None else len(macro)} indicators, {len(signals)} signals, "
-          f"{len(disclosures)} filings, {len(articles)} news")
-    news_text = format_articles_for_telegram(articles, header="*📰 뉴스* (최근 24시간)")
+          f"{len(disclosures)} filings, {len(earnings)} earnings news, {len(valuation)} valuations, "
+          f"{len(articles)} news")
+    news_text = format_articles_for_telegram(articles, header="*📰 기타 뉴스* (최근 24시간)")
     _send_text_safe(
-        build_kr_briefing(macro, signals, disclosures, news_text, name_ko=KR_NAME_KO, dart_enabled=dart_enabled),
+        build_kr_briefing(
+            macro, signals, disclosures, news_text, name_ko=KR_NAME_KO, dart_enabled=dart_enabled,
+            valuation=valuation, earnings_text=earnings_text,
+        ),
         "Korean briefing",
     )
 

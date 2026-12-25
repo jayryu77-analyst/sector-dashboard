@@ -50,7 +50,7 @@ requirements.txt
 **Data flow:**
 - `app.py` calls `fetch_kr_performance()` / `fetch_sector_performance()` (and `*_history`) → chart builders → `st.plotly_chart()`
 - `monitor.py` calls the same fetch functions, then `notifier.py` helpers to push to Telegram
-  - Each market sends 2 Telegram messages: (1) bar chart (Korean names, up = red / down = blue) with the summary of every ticker as caption (movers ≥ threshold bold + ⚡, time in KST), (2) `kr`: briefing from `notifier.build_kr_briefing` (indicators `MACRO_TICKERS`, signals `compute_kr_signals` = volume spike / 52-week high-low, DART 공시, news; empty sections say so) · `us`: news message
+  - Each market sends 2 Telegram messages: (1) bar chart (Korean names, up = red / down = blue) with the summary of every ticker as caption (movers ≥ threshold bold + ⚡, time in KST), (2) `kr`: briefing from `notifier.build_kr_briefing` (indicators `MACRO_TICKERS`, signals `compute_kr_signals` = volume spike / 52-week high-low, DART 공시 (earnings filings 🔔 first), 실적·목표주가 news `news_multi.fetch_earnings_valuation_news`, PER/PBR table `fetch_kr_valuation`, other news; empty sections say so) · `us`: news message
   - `kr`: news from `news_multi.fetch_all_sources_for_sector()` (Naver searched per Korean company name, unrelated headlines dropped by `_relevance`, repeats removed with `news.dedupe_articles` across sectors)
   - `us`: Korean sector names (`US_SECTOR_KO`), yfinance news for the 4 biggest movers
 - Both paths are independent; `monitor.py` is meant to be scheduled (cron / Windows Task Scheduler). See the docstring at the top of `monitor.py` for KST schedule examples.
