@@ -189,7 +189,7 @@ def format_articles_for_telegram(
     """
     if not articles:
         return ""
-    lines = [header, ""]
+    lines = [header]
     for a in articles:
         flag = "🔔 " if a.get("high_impact") else ""
         pub = to_kst(a.get("published"))

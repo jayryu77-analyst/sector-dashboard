@@ -6,7 +6,10 @@ listed in MONITOR_MARKETS:
   1. Checks if any ticker moved beyond the alert threshold (%)
   2. Sends ONE chart image (Korean names, up = red / down = blue) whose caption
      is the summary of every ticker (movers in bold with ⚡), times in KST
-  3. Sends ONE news message (relevant to the stocks, duplicates removed)
+  3. Sends ONE more message:
+       kr — briefing: market indicators (코스피, 원/달러, 유가, 가스, 금리, 운임),
+            stock signals (거래량 급증, 52주 신고/신저가), 공시 (DART_API_KEY), news
+       us — sector news (yfinance + Google News)
   So each market = 2 Telegram messages.
 
 Markets:
@@ -20,6 +23,7 @@ Required environment variables:
   TELEGRAM_CHAT_ID    — channel/group/user chat ID
 
 Optional environment variables:
+  DART_API_KEY        — OpenDART key; adds today's/yesterday's 공시 to the KR briefing
   MONITOR_MARKETS     — comma list of markets to check (default: "kr,us")
   ALERT_THRESHOLD     — % move to trigger a US alert (default: 2.0)
   KR_ALERT_THRESHOLD  — % move to trigger a Korean alert (default: ALERT_THRESHOLD)
@@ -59,14 +63,16 @@ for _name in (".env.local", ".env"):
             os.environ.setdefault(k.strip(), v.strip())
 
 from data.fetcher import (
-    fetch_sector_performance, fetch_kr_performance,
-    KR_STOCKS, KR_NAME_KO, KR_SECTOR_KO, US_SECTOR_KO,
+    fetch_sector_performance, fetch_kr_performance, fetch_kr_history,
+    fetch_macro_snapshot, compute_kr_signals,
+    SECTORS, KR_STOCKS, KR_NAME_KO, KR_SECTOR_KO, US_SECTOR_KO,
 )
+from data.disclosures import fetch_recent_disclosures
 from data.news import fetch_sector_news, format_articles_for_telegram, dedupe_articles
-from data.news_multi import fetch_all_sources_for_sector
+from data.news_multi import fetch_all_sources_for_sector, fetch_google_news
 from components.charts import performance_bar
 from notifier import (
-    build_kr_summary, build_us_summary, send_chart, send_text, TELEGRAM_AVAILABLE,
+    build_kr_summary, build_us_summary, build_kr_briefing, send_chart, send_text, TELEGRAM_AVAILABLE,
 )
 
 ALERT_THRESHOLD    = float(os.environ.get("ALERT_THRESHOLD", "2.0"))
@@ -132,14 +138,16 @@ def run_us(period_label: str, ts: str) -> None:
     summary = build_us_summary(df_perf, ALERT_THRESHOLD, period_label, ts, name_ko=US_SECTOR_KO)
     _send_chart_with_summary(df_chart, "label", f"미국 섹터 ETF 등락률 · {period_label}", summary)
 
-    # 2. News (one message): biggest movers first, duplicates removed
+    # 2. News (one message): biggest movers first, yfinance + Google News
     order = df_perf.reindex(df_perf["change_pct"].abs().sort_values(ascending=False).index)
     top_tickers = order["ticker"].head(4).tolist()
-    articles = dedupe_articles(fetch_sector_news(top_tickers, max_per_ticker=3))[:6]
-    _send_text_safe(
-        format_articles_for_telegram(articles, name_map=US_SECTOR_KO, header="📰 *미국 섹터 뉴스*"),
-        "US news",
-    )
+    raw = fetch_sector_news(top_tickers, max_per_ticker=3)
+    for t in top_tickers:
+        for a in fetch_google_news(f"{SECTORS.get(t, t)} stocks", max_results=3, lang="en"):
+            raw.append({**a, "ticker": t, "high_impact": False})
+    articles = dedupe_articles(raw)[:8]
+    news = format_articles_for_telegram(articles, name_map=US_SECTOR_KO, header="📰 *미국 섹터 뉴스*")
+    _send_text_safe(news or "📰 *미국 섹터 뉴스*\n최근 24시간 관련 뉴스 없음", "US news")
 
 
 # ── Korean market ────────────────────────────────────────────────────────────
@@ -164,7 +172,22 @@ def run_kr(period_label: str, ts: str) -> None:
     )
     _send_chart_with_summary(df_chart, "label", f"한국 종목 등락률 · {period_label}", summary)
 
-    # 2. News (one message): sectors with movers first, no story twice
+    # 2. Briefing (one message): indicators, signals, 공시, news
+    try:
+        macro = fetch_macro_snapshot()
+    except Exception as e:
+        print(f"  Macro fetch failed: {e}")
+        macro = None
+    try:
+        signals = compute_kr_signals(fetch_kr_history("1y"))
+    except Exception as e:
+        print(f"  Signal calc failed: {e}")
+        signals = []
+    dart_enabled = bool(os.environ.get("DART_API_KEY", "").strip())
+    codes = {t.split(".")[0]: KR_NAME_KO.get(t, t) for sec in KR_STOCKS.values() for t in sec}
+    disclosures = fetch_recent_disclosures(codes) if dart_enabled else []
+
+    # News: sectors with movers first, no story twice
     sectors = list(KR_STOCKS.keys())
     mover_sectors = movers["sector"].unique().tolist() if not movers.empty else []
     if mover_sectors and not SEND_ALWAYS:
@@ -183,9 +206,12 @@ def run_kr(period_label: str, ts: str) -> None:
             a = dict(a)
             a["ticker"] = KR_SECTOR_KO.get(sector, sector)
             articles.append(a)
+    print(f"  Briefing: {0 if macro is None else len(macro)} indicators, {len(signals)} signals, "
+          f"{len(disclosures)} filings, {len(articles)} news")
+    news_text = format_articles_for_telegram(articles, header="*📰 뉴스* (최근 24시간)")
     _send_text_safe(
-        format_articles_for_telegram(articles, header="📰 *한국 섹터 뉴스* (최근 24시간)"),
-        "Korean news",
+        build_kr_briefing(macro, signals, disclosures, news_text, name_ko=KR_NAME_KO, dart_enabled=dart_enabled),
+        "Korean briefing",
     )
 
 

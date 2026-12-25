@@ -37,7 +37,8 @@ data/
                     #   US: SECTORS, fetch_sector_history/performance
                     #   KR: KR_STOCKS, KR_NAME_KO, KR_SECTOR_KO, fetch_kr_history/performance, fetch_kr_valuation
   news.py           # yfinance .news fetch, HIGH_IMPACT_KEYWORDS, format_articles_for_telegram()
-  news_multi.py     # Korean sector news: Naver + NewsAPI + NewsData.io + yfinance, last 24h, keyword-ranked
+  news_multi.py     # Korean sector news: Naver + Google News RSS (no key) + NewsAPI + NewsData.io + yfinance, last 24h, relevance-filtered
+  disclosures.py    # OpenDART 공시 for KR_STOCKS (needs DART_API_KEY; skipped without it)
 components/
   charts.py         # Pure Plotly figure builders — no Streamlit calls, no side effects
 notifier.py         # Telegram helpers: send_text, send_chart, notify_sector_moves (US), notify_kr_moves (KR)
@@ -49,7 +50,7 @@ requirements.txt
 **Data flow:**
 - `app.py` calls `fetch_kr_performance()` / `fetch_sector_performance()` (and `*_history`) → chart builders → `st.plotly_chart()`
 - `monitor.py` calls the same fetch functions, then `notifier.py` helpers to push to Telegram
-  - Each market sends 2 Telegram messages: (1) bar chart (Korean names, up = red / down = blue) with the summary of every ticker as caption (movers ≥ threshold bold + ⚡, time in KST), (2) one news message
+  - Each market sends 2 Telegram messages: (1) bar chart (Korean names, up = red / down = blue) with the summary of every ticker as caption (movers ≥ threshold bold + ⚡, time in KST), (2) `kr`: briefing from `notifier.build_kr_briefing` (indicators `MACRO_TICKERS`, signals `compute_kr_signals` = volume spike / 52-week high-low, DART 공시, news; empty sections say so) · `us`: news message
   - `kr`: news from `news_multi.fetch_all_sources_for_sector()` (Naver searched per Korean company name, unrelated headlines dropped by `_relevance`, repeats removed with `news.dedupe_articles` across sectors)
   - `us`: Korean sector names (`US_SECTOR_KO`), yfinance news for the 4 biggest movers
 - Both paths are independent; `monitor.py` is meant to be scheduled (cron / Windows Task Scheduler). See the docstring at the top of `monitor.py` for KST schedule examples.
@@ -72,6 +73,7 @@ Credentials are read **only** from `.env.local` / `.env` (or `st.secrets` on Str
 | `NAVER_CLIENT_ID` / `NAVER_CLIENT_SECRET` | Optional | Naver News Search API (Korean news) |
 | `NEWSAPI_KEY` | Optional | newsapi.org key |
 | `NEWSDATA_KEY` | Optional | newsdata.io key |
+| `DART_API_KEY` | Optional | OpenDART key: adds 공시 to the Korean briefing |
 
 Missing news keys are fine: that source is simply skipped.
 
@@ -82,6 +84,7 @@ Missing news keys are fine: that source is simply skipped.
 - `KR_NAME_KO`, `KR_SECTOR_KO`, `US_SECTOR_KO` in [data/fetcher.py](data/fetcher.py) — Korean display names used in Telegram alerts
 - `UP_COLOR`, `DOWN_COLOR`, `KO_FONT` in [components/charts.py](components/charts.py) — Korean colour convention and fonts with Korean glyphs
 - News `published` times are naive UTC everywhere; convert with `data.news.to_kst()` for display
+- `MACRO_TICKERS` in [data/fetcher.py](data/fetcher.py) — market indicators in the Korean briefing (코스피, 원/달러, WTI, 브렌트, 천연가스, 미 10년물, BDRY)
 - `PERIOD_OPTIONS` in [data/fetcher.py](data/fetcher.py) — UI labels → yfinance period strings
 - `HIGH_IMPACT_KEYWORDS` in [data/news.py](data/news.py) — flags news as high-impact (🔔)
 - `TRANSPORT_KEYWORDS`, `HOLDINGS_KEYWORDS`, `ENERGY_KEYWORDS` in [data/news_multi.py](data/news_multi.py) — sector relevance ranking for Korean news
@@ -97,5 +100,5 @@ Missing news keys are fine: that source is simply skipped.
 
 ## Notes
 
-- `.github/workflows/run-monitor.yml` runs `monitor.py` once on GitHub (manual "Run workflow" button only, `SEND_ALWAYS=1`); secrets `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID` (+ optional news keys). It installs `fonts-nanum` so Korean chart labels render.
+- `.github/workflows/run-monitor.yml` runs `monitor.py` once on GitHub (manual "Run workflow" button only, `SEND_ALWAYS=1`); secrets `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID` (+ optional `DART_API_KEY` and news keys). It installs `fonts-nanum` so Korean chart labels render.
 - Telegram messages use Markdown; `notifier` retries as plain text if a news title breaks Markdown parsing.

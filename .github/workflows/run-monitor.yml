@@ -2,7 +2,8 @@
 # - 자동 예약(schedule) 없음: Actions 탭에서 "Run workflow" 버튼을 눌러야만 실행됩니다.
 # - 비밀값은 GitHub 저장소 Settings > Secrets and variables > Actions 에 등록합니다.
 #   필수: TELEGRAM_TOKEN, TELEGRAM_CHAT_ID
-#   선택: NAVER_CLIENT_ID, NAVER_CLIENT_SECRET, NEWSAPI_KEY, NEWSDATA_KEY (없으면 해당 뉴스만 건너뜀)
+#   선택: DART_API_KEY (공시), NAVER_CLIENT_ID, NAVER_CLIENT_SECRET, NEWSAPI_KEY, NEWSDATA_KEY
+#        (없으면 해당 항목만 건너뜀. 구글 뉴스는 키 없이 동작)
 name: Run monitor once (Telegram test)
 
 on:
@@ -44,6 +45,7 @@ jobs:
           NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
           NEWSAPI_KEY: ${{ secrets.NEWSAPI_KEY }}
           NEWSDATA_KEY: ${{ secrets.NEWSDATA_KEY }}
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
           MONITOR_MARKETS: ${{ inputs.markets }}
           SEND_ALWAYS: "1"
         run: |

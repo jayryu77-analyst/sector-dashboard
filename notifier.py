@@ -244,3 +244,64 @@ def notify_kr_moves(
         return False
     send_text(message)
     return True
+
+
+# ── Briefing message (monitor.py, 2nd message per market) ───────────────────
+TEXT_LIMIT = 4000  # Telegram allows 4096 characters per message
+
+
+def _fmt_macro_value(ticker: str, last: float) -> str:
+    if ticker == "^TNX":
+        return f"{last:.2f}%"
+    if ticker in ("^KS11", "KRW=X"):
+        return f"{last:,.1f}"
+    return f"{last:,.2f}"
+
+
+def build_kr_briefing(
+    macro=None,
+    signals: list[dict] | None = None,
+    disclosures: list[dict] | None = None,
+    news_text: str = "",
+    name_ko: dict[str, str] | None = None,
+    dart_enabled: bool = False,
+) -> str:
+    """
+    One Markdown message: market indicators, unusual stock activity, 공시, news.
+    Every section is always shown, with a short note when it has nothing,
+    so an empty section is never mistaken for a failed run.
+    """
+    from data.news import _md_safe
+
+    name_ko = name_ko or {}
+    lines = ["📋 *시장·종목 브리핑*", ""]
+
+    lines.append("*📌 시장 지표* (전일 대비)")
+    if macro is not None and len(macro):
+        for _, r in macro.iterrows():
+            v = r["change_pct"]
+            lines.append(f"{_arrow(v)} {r['name']} {_fmt_macro_value(r['ticker'], r['last'])} ({v:+.2f}%)")
+    else:
+        lines.append("데이터를 받지 못했어요")
+
+    lines += ["", "*🔎 종목 시그널* (거래량 급증 · 52주 신고/신저가)"]
+    if signals:
+        for s in signals:
+            lines.append(f"• {name_ko.get(s['ticker'], s['ticker'])}: {s['text']}")
+    else:
+        lines.append("특이 신호 없음")
+
+    lines += ["", "*📑 공시* (오늘·어제, DART)"]
+    if not dart_enabled:
+        lines.append("DART\\_API\\_KEY를 등록하면 공시가 표시돼요")
+    elif disclosures:
+        for d in disclosures[:10]:
+            date = f"{d['date'][4:6]}/{d['date'][6:]}" if len(d.get("date", "")) == 8 else ""
+            lines.append(f"• *{_md_safe(d['name'])}* [{_md_safe(d['title'].replace('[', '(').replace(']', ')'))}]({d['url']}) _{date}_")
+        if len(disclosures) > 10:
+            lines.append(f"  … 외 {len(disclosures) - 10}건")
+    else:
+        lines.append("새 공시 없음")
+
+    lines += ["", news_text or "*📰 뉴스*\n최근 24시간 관련 뉴스 없음"]
+    return "\n".join(lines)[:TEXT_LIMIT]

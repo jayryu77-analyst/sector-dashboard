@@ -131,6 +131,56 @@ def fetch_naver_news(query: str, max_results: int = 10) -> list[dict]:
 
 
 @st.cache_data(ttl=300)
+def fetch_google_news(query: str, max_results: int = 10, lang: str = "ko") -> list[dict]:
+    """
+    Google News RSS search (no API key needed), last day only.
+    lang "ko" → Korean edition, "en" → US edition.
+    Returns list of {title, url, published (naive UTC), source} dicts.
+    """
+    import xml.etree.ElementTree as ET
+    from email.utils import parsedate_to_datetime
+
+    if lang == "ko":
+        edition = {"hl": "ko", "gl": "KR", "ceid": "KR:ko"}
+    else:
+        edition = {"hl": "en-US", "gl": "US", "ceid": "US:en"}
+    articles = []
+    try:
+        resp = requests.get(
+            "https://news.google.com/rss/search",
+            params={"q": f"{query} when:1d", **edition},
+            headers={"User-Agent": "Mozilla/5.0 (sector-dashboard)"},
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return []
+        root = ET.fromstring(resp.content)
+        for item in root.iter("item"):
+            title = html.unescape(item.findtext("title") or "").strip()
+            source = (item.findtext("source") or "").strip()
+            # Google appends " - 언론사" to every title; keep it in `source` only
+            if source and title.endswith(f" - {source}"):
+                title = title[: -len(source) - 3].strip()
+            published = None
+            try:
+                published = (parsedate_to_datetime(item.findtext("pubDate") or "")
+                             .astimezone(timezone.utc).replace(tzinfo=None))
+            except Exception:
+                pass
+            articles.append({
+                "title": title,
+                "url": (item.findtext("link") or "").strip(),
+                "source": source or "Google News",
+                "published": published,
+            })
+            if len(articles) >= max_results:
+                break
+    except Exception:
+        pass
+    return articles
+
+
+@st.cache_data(ttl=300)
 def fetch_newsapi_news(query: str, max_results: int = 10) -> list[dict]:
     """
     Fetch news from NewsAPI.org.
@@ -246,7 +296,8 @@ def fetch_all_sources_for_sector(
     min_score: int = 2,
 ) -> list[dict]:
     """
-    Fetch news for a sector from all available sources (last 24h).
+    Fetch news for a sector from all available sources (last 24h):
+    Naver, Google News (no key), NewsAPI, NewsData.io, yfinance.
     sector:       "transport", "holdings", or "energy"
     ticker_names: {ticker: English name} for the sector's stocks
     ko_names:     {ticker: Korean name}; used for Naver searches and matching
@@ -264,12 +315,14 @@ def fetch_all_sources_for_sector(
 
     all_articles: list[dict] = []
 
-    # ── Naver: one search per Korean company name (Naver has no OR search) ──
-    for name in company_ko:
-        all_articles.extend(fetch_naver_news(name, max_per_source))
-    if not company_ko:
-        for kw in ALL_KEYWORDS.get(sector, {}).get("ko", [])[:3]:
-            all_articles.extend(fetch_naver_news(kw, max_per_source))
+    # ── Naver + Google News: one search per Korean company name ────────────
+    # (Naver has no OR search; Google News needs no API key, so Korean news
+    #  arrives even when no news keys are set.)
+    search_terms = company_ko or ALL_KEYWORDS.get(sector, {}).get("ko", [])[:3]
+    for term in search_terms:
+        all_articles.extend(fetch_naver_news(term, max_per_source))
+        # Quote short names ("SK", "LG") so Google matches the exact word
+        all_articles.extend(fetch_google_news(f'"{term}"' if len(term) <= 3 else term, max_per_source))
 
     # ── NewsAPI / NewsData.io: English company names, OR query ─────────────
     if company_en:
