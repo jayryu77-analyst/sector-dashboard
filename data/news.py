@@ -6,7 +6,9 @@ All public functions return only articles published within the last 24 hours.
 
 import yfinance as yf
 import streamlit as st
+import functools
 import re
+import threading
 from datetime import datetime, timedelta, timezone
 
 KST = timezone(timedelta(hours=9))
@@ -22,6 +24,59 @@ def to_kst(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
     return dt.replace(tzinfo=timezone.utc).astimezone(KST).replace(tzinfo=None)
+
+
+# ── Source health: tell "no news" apart from "could not fetch" ───────────────
+SKIPPED = "skipped"          # source not used (no API key): not a failure
+_health = threading.local()  # per thread, so dashboard sessions don't mix
+
+
+def reset_source_health() -> None:
+    """Start counting source failures from zero (call before a group of fetches)."""
+    _health.counts = {}
+
+
+def _record_source(label: str, error: str | None) -> None:
+    if error == SKIPPED:
+        return
+    counts = getattr(_health, "counts", None)
+    if counts is None:
+        counts = _health.counts = {}
+    c = counts.setdefault(label, {"calls": 0, "failed": 0, "error": ""})
+    c["calls"] += 1
+    if error:
+        c["failed"] += 1
+        c["error"] = error
+        print(f"  [news] {label} failed: {error}")
+
+
+def source_failure_note() -> str:
+    """Korean one-line note on sources that failed since the last reset, or ""."""
+    counts = getattr(_health, "counts", None) or {}
+    bad = [f"{label} {c['calls']}번 중 {c['failed']}번 실패({c['error']})"
+           for label, c in counts.items() if c["failed"]]
+    return "⚠️ 뉴스를 다 받지 못했어요: " + ", ".join(bad) if bad else ""
+
+
+def news_source(label: str, ttl: int = 300):
+    """
+    Decorator for a fetch function that returns (articles, error).
+    Caches the pair, records the error (also on a cache hit) and returns only
+    the articles. error: None = ok, SKIPPED = no key, else a short reason.
+    Never put an exception message in `error`: it can contain the API key.
+    """
+    def deco(fn):
+        cached = st.cache_data(ttl=ttl)(fn)
+
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            articles, error = cached(*args, **kwargs)
+            _record_source(label, error)
+            return articles
+
+        wrapper.clear = cached.clear
+        return wrapper
+    return deco
 
 
 def _norm_title(title: str) -> str:
@@ -133,13 +188,14 @@ def _is_recent(article: dict, hours: int = 24) -> bool:
     return pub >= utc_now() - timedelta(hours=hours)
 
 
-@st.cache_data(ttl=600)
-def fetch_sector_news(tickers: list[str], max_per_ticker: int = 5) -> list[dict]:
+@news_source("yfinance", ttl=600)
+def fetch_sector_news(tickers: list[str], max_per_ticker: int = 5):
     """
     Fetch news for the given tickers published in the last 24 hours.
     Returns list of article dicts sorted by (high_impact desc, publish time desc).
     """
     articles = []
+    failed, error = 0, None
     cutoff = utc_now() - timedelta(hours=24)
 
     for ticker in tickers:
@@ -153,11 +209,12 @@ def fetch_sector_news(tickers: list[str], max_per_ticker: int = 5) -> list[dict]
                 if parsed and parsed["published"] and parsed["published"] >= cutoff:
                     articles.append(parsed)
                     count += 1
-        except Exception:
-            pass
+        except Exception as e:
+            failed += 1
+            error = f"{failed}/{len(tickers)}종목 {type(e).__name__}"
 
     articles.sort(key=lambda x: (x["high_impact"], x["published"] or datetime.min), reverse=True)
-    return dedupe_articles(articles)
+    return dedupe_articles(articles), error
 
 
 def fetch_all_sector_news(kr_stocks: dict[str, dict[str, str]], max_per_ticker: int = 3) -> dict[str, list[dict]]:
