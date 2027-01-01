@@ -7,10 +7,9 @@ import html
 import os
 import re
 import requests
-import streamlit as st
 from datetime import datetime, timedelta, timezone
 
-from data.news import utc_now, dedupe_articles, HIGH_IMPACT_KEYWORDS
+from data.news import utc_now, dedupe_articles, news_source, KST, SKIPPED, HIGH_IMPACT_KEYWORDS
 
 # ── Keywords ────────────────────────────────────────────────────────────────
 TRANSPORT_KEYWORDS = {
@@ -77,61 +76,87 @@ def _naver_source(url: str) -> str:
     return m.group(1) if m else "Naver"
 
 
-@st.cache_data(ttl=300)
-def fetch_naver_news(query: str, max_results: int = 10) -> list[dict]:
+# Naver search policy from 2027-01-25: max 20 per page, start ≤ 181, no
+# sort=date, 5,000 calls a day. From that day we read NAVER_PAGES pages in
+# relevance order and sort by time ourselves. Test with NAVER_POLICY=new / old.
+NAVER_POLICY_DATE = datetime(2027, 1, 25, tzinfo=KST)
+NAVER_PAGES = 3
+
+
+def _naver_new_policy() -> bool:
+    forced = os.environ.get("NAVER_POLICY", "").strip()
+    if forced in ("new", "old"):
+        return forced == "new"
+    return datetime.now(KST) >= NAVER_POLICY_DATE
+
+
+def _naver_page(params: dict, client_id: str, client_secret: str) -> tuple[list[dict], str | None]:
+    """One Naver request → (articles, error)."""
+    from email.utils import parsedate_to_datetime
+
+    try:
+        resp = requests.get(
+            "https://openapi.naver.com/v1/search/news.json",
+            headers={"X-Naver-Client-Id": client_id, "X-Naver-Client-Secret": client_secret},
+            params=params,
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return [], f"HTTP {resp.status_code}"
+        items = resp.json().get("items", [])
+    except Exception as e:
+        return [], type(e).__name__
+
+    articles = []
+    for item in items:
+        # Naver returns HTML-encoded titles
+        title = html.unescape(re.sub(r"<[^>]+>", "", item.get("title", "")))
+        url_item = item.get("originallink") or item.get("link", "")
+        published = None
+        try:
+            # Naver format: "Mon, 07 Apr 2026 10:30:00 +0900"
+            published = (parsedate_to_datetime(item.get("pubDate", ""))
+                         .astimezone(timezone.utc).replace(tzinfo=None))
+        except Exception:
+            pass
+        articles.append({
+            "title": title,
+            "url": url_item,
+            "source": _naver_source(url_item),
+            "published": published,
+        })
+    return articles, None
+
+
+@news_source("네이버")
+def fetch_naver_news(query: str, max_results: int = 10):
     """
-    Fetch news from Naver News Search API.
+    Newest articles from the Naver News Search API.
     Requires NAVER_CLIENT_ID and NAVER_CLIENT_SECRET environment variables.
     Returns list of {title, url, published, source} dicts.
     """
     client_id = os.environ.get("NAVER_CLIENT_ID", "").strip()
     client_secret = os.environ.get("NAVER_CLIENT_SECRET", "").strip()
     if not client_id or not client_secret:
-        return []
+        return [], SKIPPED
 
-    articles = []
-    try:
-        url = "https://openapi.naver.com/v1/search/news.json"
-        headers = {
-            "X-Naver-Client-Id": client_id,
-            "X-Naver-Client-Secret": client_secret,
-        }
-        params = {
-            "query": query,
-            "sort": "date",  # Latest first
-            "display": max_results,
-        }
-        resp = requests.get(url, headers=headers, params=params, timeout=10)
-        if resp.status_code == 200:
-            data = resp.json()
-            for item in data.get("items", []):
-                # Naver returns HTML-encoded title and description
-                title = html.unescape(re.sub(r"<[^>]+>", "", item.get("title", "")))
-                url_item = item.get("originallink") or item.get("link", "")
-                source = _naver_source(url_item)
-                pub_str = item.get("pubDate", "")
-                published = None
-                if pub_str:
-                    try:
-                        # Naver format: "Mon, 07 Apr 2026 10:30:00 +0900"
-                        from email.utils import parsedate_to_datetime
-                        published = (parsedate_to_datetime(pub_str)
-                                     .astimezone(timezone.utc).replace(tzinfo=None))
-                    except Exception:
-                        pass
-                articles.append({
-                    "title": title,
-                    "url": url_item,
-                    "source": source,
-                    "published": published,
-                })
-    except Exception:
-        pass
-    return articles
+    if not _naver_new_policy():
+        return _naver_page({"query": query, "sort": "date", "display": max_results}, client_id, client_secret)
+
+    found: dict[str, dict] = {}
+    error = None
+    for page in range(NAVER_PAGES):
+        items, error = _naver_page({"query": query, "display": 20, "start": 1 + 20 * page}, client_id, client_secret)
+        for a in items:
+            found.setdefault(a["url"], a)
+        if error or len(items) < 20:
+            break
+    newest = sorted(found.values(), key=lambda a: a["published"] or datetime.min, reverse=True)
+    return newest[:max_results], error
 
 
-@st.cache_data(ttl=300)
-def fetch_google_news(query: str, max_results: int = 10, lang: str = "ko") -> list[dict]:
+@news_source("구글 뉴스")
+def fetch_google_news(query: str, max_results: int = 10, lang: str = "ko"):
     """
     Google News RSS search (no API key needed), last day only.
     lang "ko" → Korean edition, "en" → US edition.
@@ -153,7 +178,7 @@ def fetch_google_news(query: str, max_results: int = 10, lang: str = "ko") -> li
             timeout=10,
         )
         if resp.status_code != 200:
-            return []
+            return [], f"HTTP {resp.status_code}"
         root = ET.fromstring(resp.content)
         for item in root.iter("item"):
             title = html.unescape(item.findtext("title") or "").strip()
@@ -175,20 +200,20 @@ def fetch_google_news(query: str, max_results: int = 10, lang: str = "ko") -> li
             })
             if len(articles) >= max_results:
                 break
-    except Exception:
-        pass
-    return articles
+    except Exception as e:
+        return articles, type(e).__name__
+    return articles, None
 
 
-@st.cache_data(ttl=300)
-def fetch_newsapi_news(query: str, max_results: int = 10) -> list[dict]:
+@news_source("NewsAPI")
+def fetch_newsapi_news(query: str, max_results: int = 10):
     """
     Fetch news from NewsAPI.org.
     Requires NEWSAPI_KEY environment variable.
     """
     api_key = os.environ.get("NEWSAPI_KEY", "").strip()
     if not api_key:
-        return []
+        return [], SKIPPED
 
     articles = []
     try:
@@ -201,36 +226,37 @@ def fetch_newsapi_news(query: str, max_results: int = 10) -> list[dict]:
             "apiKey": api_key,
         }
         resp = requests.get(url, params=params, timeout=10)
-        if resp.status_code == 200:
-            data = resp.json()
-            for item in data.get("articles", []):
-                pub_str = item.get("publishedAt", "")
-                published = None
-                if pub_str:
-                    try:
-                        published = datetime.fromisoformat(pub_str.replace("Z", "+00:00")).replace(tzinfo=None)
-                    except Exception:
-                        pass
-                articles.append({
-                    "title": item.get("title", ""),
-                    "url": item.get("url", ""),
-                    "source": item.get("source", {}).get("name", "NewsAPI"),
-                    "published": published,
-                })
-    except Exception:
-        pass
-    return articles
+        if resp.status_code != 200:
+            return [], f"HTTP {resp.status_code}"
+        data = resp.json()
+        for item in data.get("articles", []):
+            pub_str = item.get("publishedAt", "")
+            published = None
+            if pub_str:
+                try:
+                    published = datetime.fromisoformat(pub_str.replace("Z", "+00:00")).replace(tzinfo=None)
+                except Exception:
+                    pass
+            articles.append({
+                "title": item.get("title", ""),
+                "url": item.get("url", ""),
+                "source": item.get("source", {}).get("name", "NewsAPI"),
+                "published": published,
+            })
+    except Exception as e:
+        return articles, type(e).__name__
+    return articles, None
 
 
-@st.cache_data(ttl=300)
-def fetch_newsdata_news(query: str, max_results: int = 10) -> list[dict]:
+@news_source("NewsData")
+def fetch_newsdata_news(query: str, max_results: int = 10):
     """
     Fetch news from NewsData.io (supports Korean + English).
     Requires NEWSDATA_KEY environment variable.
     """
     api_key = os.environ.get("NEWSDATA_KEY", "").strip()
     if not api_key:
-        return []
+        return [], SKIPPED
 
     articles = []
     try:
@@ -243,29 +269,30 @@ def fetch_newsdata_news(query: str, max_results: int = 10) -> list[dict]:
             "apikey": api_key,
         }
         resp = requests.get(url, params=params, timeout=10)
-        if resp.status_code == 200:
-            data = resp.json()
-            for item in data.get("results", []):
-                pub_str = item.get("pubDate", "")
-                published = None
-                if pub_str:
-                    try:
-                        published = datetime.fromisoformat(pub_str.replace("Z", "+00:00")).replace(tzinfo=None)
-                    except Exception:
-                        pass
-                articles.append({
-                    "title": item.get("title", ""),
-                    "url": item.get("link", ""),
-                    "source": item.get("source_id", "NewsData.io"),
-                    "published": published,
-                })
-    except Exception:
-        pass
-    return articles
+        if resp.status_code != 200:
+            return [], f"HTTP {resp.status_code}"
+        data = resp.json()
+        for item in data.get("results", []):
+            pub_str = item.get("pubDate", "")
+            published = None
+            if pub_str:
+                try:
+                    published = datetime.fromisoformat(pub_str.replace("Z", "+00:00")).replace(tzinfo=None)
+                except Exception:
+                    pass
+            articles.append({
+                "title": item.get("title", ""),
+                "url": item.get("link", ""),
+                "source": item.get("source_id", "NewsData.io"),
+                "published": published,
+            })
+    except Exception as e:
+        return articles, type(e).__name__
+    return articles, None
 
 
-@st.cache_data(ttl=300)
-def fetch_yfinance_news(ticker: str, max_results: int = 5) -> list[dict]:
+@news_source("yfinance")
+def fetch_yfinance_news(ticker: str, max_results: int = 5):
     """Wrapper around yfinance news fetch."""
     import yfinance as yf
     from data.news import _parse_item
@@ -283,9 +310,9 @@ def fetch_yfinance_news(ticker: str, max_results: int = 5) -> list[dict]:
                     "published": parsed["published"],
                     "ticker": ticker,
                 })
-    except Exception:
-        pass
-    return articles
+    except Exception as e:
+        return articles, type(e).__name__
+    return articles, None
 
 
 def fetch_all_sources_for_sector(
@@ -405,3 +432,10 @@ def fetch_earnings_valuation_news(ko_names: dict[str, str], max_per_query: int =
         out.append({**a, "company": company, "ticker": company, "high_impact": False})
     out.sort(key=lambda a: a["published"], reverse=True)
     return dedupe_articles(out)
+
+
+def clear_news_cache() -> None:
+    """Forget cached news (also cached failures) so the next call fetches again."""
+    for f in (fetch_naver_news, fetch_google_news, fetch_newsapi_news,
+              fetch_newsdata_news, fetch_yfinance_news):
+        f.clear()

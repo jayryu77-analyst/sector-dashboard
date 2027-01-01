@@ -69,7 +69,7 @@ from data.fetcher import (
     SECTORS, KR_STOCKS, KR_NAME_KO, KR_SECTOR_KO, US_SECTOR_KO,
 )
 from data.disclosures import fetch_recent_disclosures
-from data.news import fetch_sector_news, format_articles_for_telegram, dedupe_articles
+from data.news import fetch_sector_news, format_articles_for_telegram, dedupe_articles, reset_source_health, source_failure_note
 from data.news_multi import fetch_all_sources_for_sector, fetch_google_news, fetch_earnings_valuation_news
 from components.charts import performance_bar
 from notifier import (
@@ -143,13 +143,19 @@ def run_us(period_label: str, ts: str) -> None:
     # 2. News (one message): biggest movers first, yfinance + Google News
     order = df_perf.reindex(df_perf["change_pct"].abs().sort_values(ascending=False).index)
     top_tickers = order["ticker"].head(4).tolist()
+    reset_source_health()
     raw = fetch_sector_news(top_tickers, max_per_ticker=3)
     for t in top_tickers:
         for a in fetch_google_news(f"{SECTORS.get(t, t)} stocks", max_results=3, lang="en"):
             raw.append({**a, "ticker": t, "high_impact": False})
     articles = dedupe_articles(raw)[:8]
     news = format_articles_for_telegram(articles, name_map=US_SECTOR_KO, header="📰 *미국 섹터 뉴스*")
-    _send_text_safe(news or "📰 *미국 섹터 뉴스*\n최근 24시간 관련 뉴스 없음", "US news")
+    failure_note = source_failure_note()
+    if not news:
+        news = "📰 *미국 섹터 뉴스*\n" + ("표시할 뉴스 없음" if failure_note else "최근 24시간 관련 뉴스 없음")
+    if failure_note:
+        news += f"\n\n{failure_note}"
+    _send_text_safe(news, "US news")
 
 
 # ── Korean market ────────────────────────────────────────────────────────────
@@ -205,6 +211,7 @@ def run_kr(period_label: str, ts: str) -> None:
 
     # Earnings / valuation news first; the same story is not repeated below
     seen: list[str] = []
+    reset_source_health()
     earnings = dedupe_articles(fetch_earnings_valuation_news(KR_NAME_KO), seen)[:KR_EARNINGS_NEWS_MAX]
     earnings_text = format_articles_for_telegram(earnings, header="*📊 실적·밸류에이션 뉴스*")
 
@@ -233,7 +240,7 @@ def run_kr(period_label: str, ts: str) -> None:
     _send_text_safe(
         build_kr_briefing(
             macro, signals, disclosures, news_text, name_ko=KR_NAME_KO, dart_enabled=dart_enabled,
-            valuation=valuation, earnings_text=earnings_text,
+            valuation=valuation, earnings_text=earnings_text, failure_note=source_failure_note(),
         ),
         "Korean briefing",
     )

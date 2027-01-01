@@ -37,8 +37,8 @@ from data.fetcher import (
     fetch_kr_history, fetch_kr_performance, fetch_kr_valuation,
     fetch_market_caps,
 )
-from data.news import fetch_sector_news, fetch_all_sector_news, format_articles_for_telegram, to_kst
-from data.news_multi import fetch_all_sources_for_sector
+from data.news import fetch_sector_news, fetch_all_sector_news, format_articles_for_telegram, to_kst, reset_source_health, source_failure_note
+from data.news_multi import fetch_all_sources_for_sector, clear_news_cache
 from components.charts import sector_heatmap, performance_bar, price_history, candlestick
 
 st.set_page_config(page_title="Sector Dashboard", page_icon="📊", layout="wide")
@@ -48,13 +48,17 @@ def _render_news_selectable(
     articles: list,
     name_map: dict | None = None,
     section_key: str = "news",
+    failure_note: str = "",
 ) -> list[dict]:
     """
     Render articles with checkboxes. Returns the list of selected articles.
     All articles shown are already filtered to last 24 hours.
     """
     if not articles:
-        st.info("No news in the last 24 hours.")
+        if failure_note:
+            st.info("표시할 뉴스가 없어요. 일부 출처를 받지 못해, 뉴스가 없는 것인지는 알 수 없어요.")
+        else:
+            st.info("No news in the last 24 hours.")
         return []
 
     st.caption(f"{len(articles)} article(s) from the last 24 hours — check to add to Telegram")
@@ -62,7 +66,7 @@ def _render_news_selectable(
     for i, a in enumerate(articles):
         icon = "🔔" if a["high_impact"] else "📰"
         ts    = to_kst(a["published"]).strftime("%m/%d %H:%M") if a["published"] else ""
-        label = (name_map or {}).get(a["ticker"], a["ticker"])
+        label = (name_map or {}).get(a.get("ticker"), a.get("ticker") or a["source"])
         text  = (
             f"{icon} **[{label}]** [{a['title']}]({a['url']})  \n"
             f"<span style='color:gray;font-size:0.8em'>{a['source']} · {ts}</span>"
@@ -106,6 +110,8 @@ with st.sidebar:
         fetch_kr_history.clear()
         fetch_kr_performance.clear()
         fetch_kr_valuation.clear()
+        fetch_sector_news.clear()
+        clear_news_cache()
         st.rerun()
 
 # ── Fetch data ─────────────────────────────────────────────────────────────
@@ -234,8 +240,12 @@ if not is_korea:
     )
     if news_tickers:
         with st.spinner("Fetching news…"):
+            reset_source_health()
             articles = fetch_sector_news(news_tickers, max_per_ticker=5)
-        sel = _render_news_selectable(articles, section_key="us_news")
+            failure_note = source_failure_note()
+        if failure_note:
+            st.warning(failure_note)
+        sel = _render_news_selectable(articles, section_key="us_news", failure_note=failure_note)
         st.session_state["selected_news"] = sel
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -353,20 +363,24 @@ else:
 
     with st.spinner("Fetching news from multiple sources…"):
         # Combine: yfinance + NewsAPI + NewsData.io
+        reset_source_health()
         transport_articles = fetch_all_sources_for_sector("transport", ticker_names=KR_STOCKS["Transport"], ko_names=KR_NAME_KO)
         holdings_articles = fetch_all_sources_for_sector("holdings", ticker_names=KR_STOCKS["Holdings"], ko_names=KR_NAME_KO)
         energy_articles = fetch_all_sources_for_sector("energy", ticker_names=KR_STOCKS["Energy"], ko_names=KR_NAME_KO)
+        failure_note = source_failure_note()
+    if failure_note:
+        st.warning(failure_note)
 
     with st.expander(f"📂 Transport ({len(transport_articles)} articles)", expanded=True):
-        sel = _render_news_selectable(transport_articles, name_map=KR_TICKER_NAME, section_key="kr_transport")
+        sel = _render_news_selectable(transport_articles, name_map=KR_TICKER_NAME, section_key="kr_transport", failure_note=failure_note)
         all_selected.extend(sel)
 
     with st.expander(f"📂 Holdings ({len(holdings_articles)} articles)", expanded=True):
-        sel = _render_news_selectable(holdings_articles, name_map=KR_TICKER_NAME, section_key="kr_holdings")
+        sel = _render_news_selectable(holdings_articles, name_map=KR_TICKER_NAME, section_key="kr_holdings", failure_note=failure_note)
         all_selected.extend(sel)
 
     with st.expander(f"📂 Energy ({len(energy_articles)} articles)", expanded=True):
-        sel = _render_news_selectable(energy_articles, name_map=KR_TICKER_NAME, section_key="kr_energy")
+        sel = _render_news_selectable(energy_articles, name_map=KR_TICKER_NAME, section_key="kr_energy", failure_note=failure_note)
         all_selected.extend(sel)
 
     st.session_state["selected_news"] = all_selected

@@ -267,6 +267,7 @@ def build_kr_briefing(
     dart_enabled: bool = False,
     valuation: list[tuple] | None = None,
     earnings_text: str = "",
+    failure_note: str = "",
 ) -> str:
     """
     One Markdown message: market indicators, unusual stock activity, 공시,
@@ -274,6 +275,7 @@ def build_kr_briefing(
     valuation: [(sector label, stock name, per, pbr), ...] in display order.
     Every section is always shown, with a short note when it has nothing,
     so an empty section is never mistaken for a failed run.
+    failure_note: news sources that could not be fetched (source_failure_note()).
     """
     from data.news import _md_safe
 
@@ -308,7 +310,10 @@ def build_kr_briefing(
     else:
         lines.append("새 공시 없음")
 
-    lines += ["", earnings_text or "*📊 실적·밸류에이션 뉴스*\n최근 24시간 없음"]
+    none_text = "표시할 뉴스 없음" if failure_note else "최근 24시간 관련 뉴스 없음"
+    if failure_note:
+        lines += ["", failure_note]
+    lines += ["", earnings_text or f"*📊 실적·밸류에이션 뉴스*\n{none_text}"]
 
     lines += ["", "*💰 밸류에이션* (PER / PBR, 배)"]
     if valuation:
@@ -328,5 +333,5 @@ def build_kr_briefing(
     else:
         lines.append("데이터를 받지 못했어요")
 
-    lines += ["", news_text or "*📰 기타 뉴스*\n최근 24시간 관련 뉴스 없음"]
+    lines += ["", news_text or f"*📰 기타 뉴스*\n{none_text}"]
     return "\n".join(lines)[:TEXT_LIMIT]

@@ -75,7 +75,9 @@ Credentials are read **only** from `.env.local` / `.env` (or `st.secrets` on Str
 | `NEWSDATA_KEY` | Optional | newsdata.io key |
 | `DART_API_KEY` | Optional | OpenDART key: adds 공시 to the Korean briefing |
 
-Missing news keys are fine: that source is simply skipped.
+Missing news keys are fine: that source is simply skipped. A source that has a key (or needs none) but fails is counted by `data.news.news_source` and shown as a "⚠️ 뉴스를 다 받지 못했어요" line in the dashboard and Telegram (`reset_source_health()` before a group of fetches, `source_failure_note()` after). Error text is only an HTTP code or exception name, never the message, which can contain an API key.
+
+Naver switches by itself on 2027-01-25 (KST) from `sort=date` to 3 relevance pages of 20, sorted by time in code. Test either mode with `NAVER_POLICY=new` / `old`.
 
 ## Key Constants
 
