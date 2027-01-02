@@ -17,6 +17,25 @@ except ImportError:
     TELEGRAM_AVAILABLE = False
 
 
+# Compliance notice (컴플라이언스 고지): shown on every public surface. Same wording
+# as the news-clipping channel. Added here, at the moment of sending, so every
+# Telegram message carries it whichever function built the text.
+COMPLIANCE_NOTICE = (
+    "본 게시물은 기업 공시 및 뉴스 등 공개된 정보를 공유하기 위한 것으로, "
+    "투자 권유를 목적으로 하지 않습니다. 최종 투자 판단과 책임은 투자자 본인에게 있습니다."
+)
+
+
+def with_notice(message: str, limit: int) -> str:
+    """Append the compliance notice. An over-long message is cut (at a line break), never the notice."""
+    tail = "\n\n" + COMPLIANCE_NOTICE
+    room = limit - len(tail)
+    if len(message) > room:
+        cut = message.rfind("\n", 0, room - 1)
+        message = message[:cut if cut > 0 else room - 2].rstrip() + "\n…"
+    return message + tail
+
+
 def _run_coroutine(coro):
     """Run an async coroutine safely from any context (including Streamlit)."""
     result = [None]
@@ -89,11 +108,12 @@ def send_text(message: str) -> None:
     if not TELEGRAM_AVAILABLE:
         raise RuntimeError("python-telegram-bot not installed.")
     token, chat_id = _get_credentials()
-    _run_coroutine(_async_send_text(token, chat_id, message))
+    _run_coroutine(_async_send_text(token, chat_id, with_notice(message, MESSAGE_LIMIT)))
 
 
-# Telegram limit for photo captions
+# Telegram limits: photo captions, text messages
 CAPTION_LIMIT = 1024
+MESSAGE_LIMIT = 4096
 
 
 def send_chart(
@@ -103,7 +123,9 @@ def send_chart(
     if not TELEGRAM_AVAILABLE:
         raise RuntimeError("python-telegram-bot not installed.")
     token, chat_id = _get_credentials()
-    _run_coroutine(_async_send_photo(token, chat_id, image_bytes, caption, parse_mode))
+    _run_coroutine(_async_send_photo(
+        token, chat_id, image_bytes, with_notice(caption, CAPTION_LIMIT), parse_mode,
+    ))
 
 
 # ── Daily summaries (monitor.py): always sent, Korean, one line per stock ───

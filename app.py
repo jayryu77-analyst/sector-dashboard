@@ -39,6 +39,7 @@ from data.fetcher import (
 )
 from data.news import fetch_sector_news, fetch_all_sector_news, format_articles_for_telegram, to_kst, reset_source_health, source_failure_note
 from data.news_multi import fetch_all_sources_for_sector, clear_news_cache
+from notifier import COMPLIANCE_NOTICE
 from components.charts import sector_heatmap, performance_bar, price_history, candlestick
 
 st.set_page_config(page_title="Sector Dashboard", page_icon="📊", layout="wide")
@@ -130,6 +131,7 @@ else:
 
 if df_perf.empty:
     st.error("Failed to load market data. Check your internet connection.")
+    st.caption(COMPLIANCE_NOTICE)
     st.stop()
 
 # ── Session state: collect selected news across sections ──────────────────
@@ -386,3 +388,7 @@ else:
     st.session_state["selected_news"] = all_selected
     if all_selected:
         st.success(f"{len(all_selected)} article(s) selected — click **📩 Send Selected News** in the sidebar.")
+
+# ── Compliance notice (every view) ───────────────────────────────────────────
+st.divider()
+st.caption(COMPLIANCE_NOTICE)
