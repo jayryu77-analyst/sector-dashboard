@@ -103,4 +103,5 @@ Naver switches by itself on 2027-01-25 (KST) from `sort=date` to 3 relevance pag
 ## Notes
 
 - `.github/workflows/run-monitor.yml` runs `monitor.py` once on GitHub (manual "Run workflow" button only, `SEND_ALWAYS=1`); secrets `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID` (+ optional `DART_API_KEY` and news keys). It installs `fonts-nanum` so Korean chart labels render.
+- Compliance notice: `COMPLIANCE_NOTICE` in `notifier.py` is added to every Telegram message at send time (`with_notice`) and shown at the bottom of every dashboard view. Anything public must carry it; send only through `send_text` / `send_chart`.
 - Telegram messages use Markdown; `notifier` retries as plain text if a news title breaks Markdown parsing.
